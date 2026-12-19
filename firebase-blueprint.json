@@ -1,0 +1,180 @@
+{
+  "entities": {
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "User workspace preferences, daily sending quota, and notification settings.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "displayName": { "type": "string", "description": "User display name." },
+        "email": { "type": "string", "description": "Primary Google account email." },
+        "dailySendQuota": { "type": "integer", "description": "Configured daily email send limit." },
+        "defaultSendIntervalSec": { "type": "integer", "description": "Default interval in seconds between campaign emails." },
+        "notifyCampaignStart": { "type": "boolean" },
+        "notifyCampaignComplete": { "type": "boolean" },
+        "notifyCampaignError": { "type": "boolean" },
+        "notifyGmailAuth": { "type": "boolean" },
+        "unsubscribeFooterEnabled": { "type": "boolean" },
+        "unsubscribeFooterText": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Must be FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Must be FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "displayName", "email", "dailySendQuota", "defaultSendIntervalSec", "notifyCampaignStart", "notifyCampaignComplete", "notifyCampaignError", "notifyGmailAuth", "unsubscribeFooterEnabled", "unsubscribeFooterText", "createdAt", "updatedAt"]
+    },
+    "GmailAccount": {
+      "title": "GmailAccount",
+      "description": "Connected Gmail sender account metadata, encrypted OAuth tokens, and quota tracking.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "googleAccountId": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "encryptedAccessToken": { "type": "string" },
+        "encryptedRefreshToken": { "type": "string" },
+        "tokenExpiryEpochMs": { "type": "integer" },
+        "status": { "type": "string", "enum": ["CONNECTED", "TOKEN_EXPIRED", "ERROR", "DISCONNECTED"] },
+        "defaultAccount": { "type": "boolean" },
+        "dailySentCount": { "type": "integer" },
+        "dailyLimit": { "type": "integer" },
+        "totalSentCount": { "type": "integer" },
+        "lastError": { "type": "string" },
+        "lastVerifiedAt": { "type": "string", "format": "date-time" },
+        "lastUsedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "email", "displayName", "googleAccountId", "photoUrl", "encryptedAccessToken", "encryptedRefreshToken", "tokenExpiryEpochMs", "status", "defaultAccount", "dailySentCount", "dailyLimit", "totalSentCount", "createdAt", "updatedAt"]
+    },
+    "ContactList": {
+      "title": "ContactList",
+      "description": "Named audience segment or imported contact list.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "contactCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "description", "contactCount", "createdAt", "updatedAt"]
+    },
+    "Contact": {
+      "title": "Contact",
+      "description": "Prospect contact record with personalization fields and suppression status.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "email": { "type": "string" },
+        "firstName": { "type": "string" },
+        "lastName": { "type": "string" },
+        "company": { "type": "string" },
+        "role": { "type": "string" },
+        "listId": { "type": "string" },
+        "listName": { "type": "string" },
+        "tags": { "type": "array" },
+        "status": { "type": "string", "enum": ["ACTIVE", "UNSUBSCRIBED", "BOUNCED", "SUPPRESSED"] },
+        "source": { "type": "string", "enum": ["MANUAL", "CSV_IMPORT"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "email", "firstName", "lastName", "company", "role", "listId", "listName", "tags", "status", "source", "createdAt", "updatedAt"]
+    },
+    "Campaign": {
+      "title": "Campaign",
+      "description": "Email outreach campaign configuration and real-time execution metrics.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "subject": { "type": "string" },
+        "bodyTemplate": { "type": "string" },
+        "listId": { "type": "string" },
+        "listName": { "type": "string" },
+        "senderAccountId": { "type": "string" },
+        "senderEmail": { "type": "string" },
+        "senderAccountIds": { "type": "array" },
+        "senderEmails": { "type": "array" },
+        "status": { "type": "string", "enum": ["DRAFT", "SCHEDULED", "QUEUED", "RUNNING", "PAUSED", "COMPLETED", "FAILED", "CANCELLED"] },
+        "intervalSeconds": { "type": "integer" },
+        "scheduledAtEpochMs": { "type": "integer" },
+        "totalRecipients": { "type": "integer" },
+        "processedCount": { "type": "integer" },
+        "submittedCount": { "type": "integer" },
+        "failedCount": { "type": "integer" },
+        "suppressedSkippedCount": { "type": "integer" },
+        "lastSentContactId": { "type": "string" },
+        "lastError": { "type": "string" },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "completedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "subject", "bodyTemplate", "listId", "listName", "senderAccountId", "senderEmail", "senderAccountIds", "senderEmails", "status", "intervalSeconds", "scheduledAtEpochMs", "totalRecipients", "processedCount", "submittedCount", "failedCount", "suppressedSkippedCount", "lastSentContactId", "createdAt", "updatedAt"]
+    },
+    "CampaignLog": {
+      "title": "CampaignLog",
+      "description": "Per-recipient execution audit entry recorded after real Gmail API submission or skip.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "campaignId": { "type": "string" },
+        "contactId": { "type": "string" },
+        "recipientEmail": { "type": "string" },
+        "senderEmail": { "type": "string" },
+        "status": { "type": "string", "enum": ["SUBMITTED", "FAILED", "SKIPPED_SUPPRESSED"] },
+        "gmailMessageId": { "type": "string" },
+        "errorMessage": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "campaignId", "contactId", "recipientEmail", "senderEmail", "status", "createdAt"]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "Backend event notification for campaign milestones, Gmail auth, and imports.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "type": { "type": "string", "enum": ["CAMPAIGN_STARTED", "CAMPAIGN_COMPLETED", "CAMPAIGN_PAUSED", "CAMPAIGN_FAILED", "GMAIL_AUTH_EXPIRED", "QUOTA_REACHED", "IMPORT_COMPLETED", "ACCOUNT_ACTIVITY"] },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "campaignId": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "type", "title", "message", "read", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "Workspace profile, sending quotas, and notification preferences."
+    },
+    "/users/{userId}/gmail_accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/GmailAccount" },
+      "description": "Connected Gmail sender accounts for the workspace."
+    },
+    "/users/{userId}/contact_lists/{listId}": {
+      "schema": { "$ref": "#/entities/ContactList" },
+      "description": "Contact segments and imported list containers."
+    },
+    "/users/{userId}/contacts/{contactId}": {
+      "schema": { "$ref": "#/entities/Contact" },
+      "description": "User's prospect contacts."
+    },
+    "/users/{userId}/campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/Campaign" },
+      "description": "Email outreach campaigns."
+    },
+    "/users/{userId}/campaigns/{campaignId}/logs/{logId}": {
+      "schema": { "$ref": "#/entities/CampaignLog" },
+      "description": "Per-recipient execution logs for a campaign."
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/AppNotification" },
+      "description": "Real-time workspace activity and campaign notifications."
+    }
+  }
+}

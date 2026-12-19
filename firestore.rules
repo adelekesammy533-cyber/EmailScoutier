@@ -1,0 +1,269 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalTimestamp(data, key) {
+      return !(key in data) || data[key] == null || isValidTimestamp(data[key]);
+    }
+
+    function isValidUserSettings(data, userId) {
+      return data.userId == userId &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        data.email is string && data.email.size() <= 254 &&
+        data.dailySendQuota is int && data.dailySendQuota >= 1 && data.dailySendQuota <= 5000 &&
+        data.defaultSendIntervalSec is int && data.defaultSendIntervalSec >= 3 && data.defaultSendIntervalSec <= 3600 &&
+        data.notifyCampaignStart is bool &&
+        data.notifyCampaignComplete is bool &&
+        data.notifyCampaignError is bool &&
+        data.notifyGmailAuth is bool &&
+        data.unsubscribeFooterEnabled is bool &&
+        data.unsubscribeFooterText is string && data.unsubscribeFooterText.size() <= 500 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isOptionalInt(data, key, minVal) {
+      return !(key in data) || (data[key] is int && data[key] >= minVal);
+    }
+
+    function isOptionalBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
+
+    function isValidGmailAccount(data, userId) {
+      return data.userId == userId &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        isOptionalString(data, 'googleAccountId', 128) &&
+        isOptionalString(data, 'photoUrl', 1000) &&
+        isOptionalString(data, 'encryptedAccessToken', 4096) &&
+        isOptionalString(data, 'encryptedRefreshToken', 4096) &&
+        isOptionalInt(data, 'tokenExpiryEpochMs', 0) &&
+        data.status in ['CONNECTED', 'TOKEN_EXPIRED', 'ERROR', 'DISCONNECTED'] &&
+        isOptionalBool(data, 'defaultAccount') &&
+        data.dailySentCount is int && data.dailySentCount >= 0 && data.dailySentCount <= 10000 &&
+        data.dailyLimit is int && data.dailyLimit >= 1 && data.dailyLimit <= 5000 &&
+        data.totalSentCount is int && data.totalSentCount >= 0 &&
+        isOptionalString(data, 'lastError', 1000) &&
+        isOptionalTimestamp(data, 'lastVerifiedAt') &&
+        isOptionalTimestamp(data, 'lastUsedAt') &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidContactList(data, userId) {
+      return data.userId == userId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.description is string && data.description.size() <= 250 &&
+        data.contactCount is int && data.contactCount >= 0 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidContact(data, userId) {
+      return data.userId == userId &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.firstName is string && data.firstName.size() <= 80 &&
+        data.lastName is string && data.lastName.size() <= 80 &&
+        data.company is string && data.company.size() <= 120 &&
+        data.role is string && data.role.size() <= 120 &&
+        data.listId is string && data.listId.size() <= 128 &&
+        data.listName is string && data.listName.size() <= 80 &&
+        data.tags is list && data.tags.size() <= 10 &&
+        (data.tags.size() == 0 || data.tags[0] is string) &&
+        data.status in ['ACTIVE', 'UNSUBSCRIBED', 'BOUNCED', 'SUPPRESSED'] &&
+        data.source in ['MANUAL', 'CSV_IMPORT'] &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCampaign(data, userId) {
+      return data.userId == userId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 240 &&
+        data.bodyTemplate is string && data.bodyTemplate.size() >= 1 && data.bodyTemplate.size() <= 20000 &&
+        data.listId is string && data.listId.size() >= 1 && data.listId.size() <= 128 &&
+        data.listName is string && data.listName.size() <= 80 &&
+        data.senderAccountId is string && data.senderAccountId.size() <= 128 &&
+        data.senderEmail is string && data.senderEmail.size() <= 254 &&
+        (!('senderAccountIds' in data) || (data.senderAccountIds is list && data.senderAccountIds.size() <= 20 && (data.senderAccountIds.size() == 0 || data.senderAccountIds[0] is string))) &&
+        (!('senderEmails' in data) || (data.senderEmails is list && data.senderEmails.size() <= 20 && (data.senderEmails.size() == 0 || data.senderEmails[0] is string))) &&
+        data.status in ['DRAFT', 'SCHEDULED', 'QUEUED', 'RUNNING', 'PAUSED', 'COMPLETED', 'FAILED', 'CANCELLED'] &&
+        data.intervalSeconds is int && data.intervalSeconds >= 3 && data.intervalSeconds <= 3600 &&
+        data.scheduledAtEpochMs is int && data.scheduledAtEpochMs >= 0 &&
+        data.totalRecipients is int && data.totalRecipients >= 0 &&
+        data.processedCount is int && data.processedCount >= 0 &&
+        data.submittedCount is int && data.submittedCount >= 0 &&
+        data.failedCount is int && data.failedCount >= 0 &&
+        data.suppressedSkippedCount is int && data.suppressedSkippedCount >= 0 &&
+        data.lastSentContactId is string && data.lastSentContactId.size() <= 128 &&
+        isOptionalString(data, 'lastError', 1000) &&
+        isOptionalTimestamp(data, 'startedAt') &&
+        isOptionalTimestamp(data, 'completedAt') &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCampaignLog(data, userId, campaignId) {
+      return data.userId == userId &&
+        data.campaignId == campaignId &&
+        data.contactId is string && data.contactId.size() >= 1 && data.contactId.size() <= 128 &&
+        data.recipientEmail is string && data.recipientEmail.size() >= 3 && data.recipientEmail.size() <= 254 &&
+        data.senderEmail is string && data.senderEmail.size() <= 254 &&
+        data.status in ['SUBMITTED', 'FAILED', 'SKIPPED_SUPPRESSED'] &&
+        isOptionalString(data, 'gmailMessageId', 200) &&
+        isOptionalString(data, 'errorMessage', 1000) &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    function isValidNotification(data, userId) {
+      return data.userId == userId &&
+        data.type in ['CAMPAIGN_STARTED', 'CAMPAIGN_COMPLETED', 'CAMPAIGN_PAUSED', 'CAMPAIGN_FAILED', 'GMAIL_AUTH_EXPIRED', 'QUOTA_REACHED', 'IMPORT_COMPLETED', 'ACCOUNT_ACTIVITY'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 500 &&
+        isOptionalString(data, 'campaignId', 128) &&
+        data.read is bool &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidId(userId) &&
+        incoming().keys().hasAll(['userId', 'displayName', 'email', 'dailySendQuota', 'defaultSendIntervalSec', 'notifyCampaignStart', 'notifyCampaignComplete', 'notifyCampaignError', 'notifyGmailAuth', 'unsubscribeFooterEnabled', 'unsubscribeFooterText', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'dailySendQuota', 'defaultSendIntervalSec', 'notifyCampaignStart', 'notifyCampaignComplete', 'notifyCampaignError', 'notifyGmailAuth', 'unsubscribeFooterEnabled', 'unsubscribeFooterText', 'createdAt', 'updatedAt']) &&
+        isValidUserSettings(incoming(), userId);
+      allow update: if isOwner(userId) && isValidId(userId) &&
+        isValidUserSettings(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'dailySendQuota', 'defaultSendIntervalSec', 'notifyCampaignStart', 'notifyCampaignComplete', 'notifyCampaignError', 'notifyGmailAuth', 'unsubscribeFooterEnabled', 'unsubscribeFooterText', 'updatedAt']);
+      allow delete: if false;
+
+      match /gmail_accounts/{accountId} {
+        allow get: if isOwner(userId) && isValidId(accountId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(accountId) &&
+          incoming().keys().hasAll(['userId', 'email', 'displayName', 'status', 'dailySentCount', 'dailyLimit', 'totalSentCount', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'email', 'displayName', 'googleAccountId', 'photoUrl', 'encryptedAccessToken', 'encryptedRefreshToken', 'tokenExpiryEpochMs', 'status', 'defaultAccount', 'dailySentCount', 'dailyLimit', 'totalSentCount', 'lastError', 'lastVerifiedAt', 'lastUsedAt', 'createdAt', 'updatedAt']) &&
+          isValidGmailAccount(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(accountId) &&
+          isValidGmailAccount(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'googleAccountId', 'photoUrl', 'encryptedAccessToken', 'encryptedRefreshToken', 'tokenExpiryEpochMs', 'status', 'defaultAccount', 'dailySentCount', 'dailyLimit', 'totalSentCount', 'lastError', 'lastVerifiedAt', 'lastUsedAt', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(accountId);
+      }
+
+      match /contact_lists/{listId} {
+        allow get: if isOwner(userId) && isValidId(listId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(listId) &&
+          incoming().keys().hasAll(['userId', 'name', 'description', 'contactCount', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'name', 'description', 'contactCount', 'createdAt', 'updatedAt']) &&
+          isValidContactList(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(listId) &&
+          isValidContactList(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'contactCount', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(listId);
+      }
+
+      match /contacts/{contactId} {
+        allow get: if isOwner(userId) && isValidId(contactId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(contactId) &&
+          incoming().keys().hasAll(['userId', 'email', 'firstName', 'lastName', 'company', 'role', 'listId', 'listName', 'tags', 'status', 'source', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'email', 'firstName', 'lastName', 'company', 'role', 'listId', 'listName', 'tags', 'status', 'source', 'createdAt', 'updatedAt']) &&
+          isValidContact(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(contactId) &&
+          isValidContact(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'firstName', 'lastName', 'company', 'role', 'listId', 'listName', 'tags', 'status', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(contactId);
+      }
+
+      match /campaigns/{campaignId} {
+        allow get: if isOwner(userId) && isValidId(campaignId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(campaignId) &&
+          incoming().keys().hasAll(['userId', 'name', 'subject', 'bodyTemplate', 'listId', 'listName', 'senderAccountId', 'senderEmail', 'senderAccountIds', 'senderEmails', 'status', 'intervalSeconds', 'scheduledAtEpochMs', 'totalRecipients', 'processedCount', 'submittedCount', 'failedCount', 'suppressedSkippedCount', 'lastSentContactId', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'name', 'subject', 'bodyTemplate', 'listId', 'listName', 'senderAccountId', 'senderEmail', 'senderAccountIds', 'senderEmails', 'status', 'intervalSeconds', 'scheduledAtEpochMs', 'totalRecipients', 'processedCount', 'submittedCount', 'failedCount', 'suppressedSkippedCount', 'lastSentContactId', 'lastError', 'startedAt', 'completedAt', 'createdAt', 'updatedAt']) &&
+          isValidCampaign(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(campaignId) &&
+          !(existing().status in ['COMPLETED', 'CANCELLED']) &&
+          isValidCampaign(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            // Action 1: Edit draft/scheduled/paused campaign settings
+            (existing().status in ['DRAFT', 'SCHEDULED', 'PAUSED', 'FAILED'] &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'subject', 'bodyTemplate', 'listId', 'listName', 'senderAccountId', 'senderEmail', 'senderAccountIds', 'senderEmails', 'status', 'intervalSeconds', 'scheduledAtEpochMs', 'totalRecipients', 'lastError', 'updatedAt'])) ||
+            // Action 2: Execution state transition & progress counters
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'totalRecipients', 'processedCount', 'submittedCount', 'failedCount', 'suppressedSkippedCount', 'lastSentContactId', 'lastError', 'startedAt', 'completedAt', 'updatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(campaignId);
+
+        match /logs/{logId} {
+          allow get: if isOwner(userId) && isValidId(campaignId) && isValidId(logId);
+          allow list: if isOwner(userId) && isValidId(campaignId);
+          allow create: if isOwner(userId) && isValidId(campaignId) && isValidId(logId) &&
+            incoming().keys().hasAll(['userId', 'campaignId', 'contactId', 'recipientEmail', 'senderEmail', 'status', 'createdAt']) &&
+            incoming().keys().hasOnly(['userId', 'campaignId', 'contactId', 'recipientEmail', 'senderEmail', 'status', 'gmailMessageId', 'errorMessage', 'createdAt']) &&
+            isValidCampaignLog(incoming(), userId, campaignId);
+          allow update: if false;
+          allow delete: if isOwner(userId) && isValidId(campaignId) && isValidId(logId);
+        }
+      }
+
+      match /notifications/{notificationId} {
+        allow get: if isOwner(userId) && isValidId(notificationId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(notificationId) &&
+          incoming().keys().hasAll(['userId', 'type', 'title', 'message', 'read', 'createdAt']) &&
+          incoming().keys().hasOnly(['userId', 'type', 'title', 'message', 'campaignId', 'read', 'createdAt']) &&
+          isValidNotification(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(notificationId) &&
+          isValidNotification(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+        allow delete: if isOwner(userId) && isValidId(notificationId);
+      }
+    }
+  }
+}

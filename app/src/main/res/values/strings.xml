@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">EmailScoutier</string>
+    <string name="firebase_config_error_title">Firebase Configuration Error</string>
+    <string name="firebase_config_error_fallback">Firebase initialization failed. Verify your Firebase project configuration and try again.</string>
+</resources>
