@@ -1,0 +1,26 @@
+workflows:
+  android-release:
+    name: Android Release
+    max_build_duration: 60
+    instance_type: linux_x2
+    environment:
+      java: 21
+    scripts:
+      - name: Decode keystore
+        script: |
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$CM_BUILD_DIR/my-upload-key.jks"
+          echo "KEYSTORE_PATH=$CM_BUILD_DIR/my-upload-key.jks" >> $CM_ENV
+      - name: Build release APK and AAB
+        script: |
+          export KEYSTORE_PATH="$CM_BUILD_DIR/my-upload-key.jks"
+          ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon
+    artifacts:
+      - app/build/outputs/**/*.apk
+      - app/build/outputs/**/*.aab
+    publishing:
+      email:
+        recipients:
+          - adelekesammy533@gmail.com
+        notify:
+          success: true
+          failure: true
