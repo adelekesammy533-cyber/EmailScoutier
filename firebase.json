@@ -6,6 +6,7 @@
     }
   ],
   "hosting": {
+    "site": "emailscoutier",
     "public": "web-public",
     "cleanUrls": true,
     "trailingSlash": false,
@@ -13,6 +14,16 @@
       "firebase.json",
       "**/.*",
       "**/node_modules/**"
+    ],
+    "rewrites": [
+      {
+        "source": "/privacy",
+        "destination": "/privacy/index.html"
+      },
+      {
+        "source": "/terms",
+        "destination": "/terms/index.html"
+      }
     ],
     "headers": [
       {

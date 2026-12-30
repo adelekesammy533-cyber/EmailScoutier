@@ -23,7 +23,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -110,7 +109,7 @@ fun PublicInfoScreen(
                         item {
                             InfoSectionCard(
                                 title = "EmailScoutier — Gmail Campaign Management",
-                                body = "EmailScoutier is an Android email prospecting and outreach platform. Connect multiple independent Gmail accounts through Google OAuth 2.0, organize contacts and CSV imports, assign one dedicated sender per campaign, and audit real-time Gmail API delivery logs."
+                                body = "EmailScoutier is a free Android email prospecting and outreach platform. Connect multiple independent Gmail accounts through Google OAuth 2.0, organize contacts and CSV imports, assign one dedicated sender per campaign, and audit real-time Gmail API delivery logs."
                             )
                         }
                         item {
@@ -128,14 +127,17 @@ fun PublicInfoScreen(
                         item {
                             InfoSectionCard(
                                 title = "Contact & Support",
-                                body = "Operator: [REPLACE: YOUR LEGAL NAME OR COMPANY NAME]\nSupport Email: [REPLACE: support@yourdomain.com]\nWebsite: [REPLACE: https://yourdomain.com]"
+                                body = "Owner / Operator: Adeleke Samuel\nPrice: Free\nSupport & Privacy Email: samueladeleke533@gmail.com\nMailing Address: Ogun State, Nigeria\nWebsite: https://emailscoutier.web.app\nPrivacy Policy: https://emailscoutier.web.app/privacy\nTerms of Service: https://emailscoutier.web.app/terms"
                             )
                         }
                     }
 
                     PublicInfoPage.PRIVACY -> {
                         item {
-                            PlaceholderNoticeCard()
+                            InfoSectionCard(
+                                title = "Effective & Updated Dates",
+                                body = "Application: EmailScoutier (Free Android App)\nEffective Date: 30 December 2026\nLast Updated: 30 December 2026\nPrivacy Policy URL: https://emailscoutier.web.app/privacy"
+                            )
                         }
                         item {
                             InfoSectionCard(
@@ -180,20 +182,30 @@ fun PublicInfoScreen(
                                 bullets = listOf(
                                     "Disconnect or delete any Gmail account inside Gmail Accounts to immediately clear stored encrypted token fields.",
                                     "Revoke access anytime via Google Account Permissions (myaccount.google.com/permissions).",
-                                    "Request full workspace deletion by emailing [REPLACE: privacy@yourdomain.com] from your workspace Google account."
+                                    "Request full workspace deletion by emailing samueladeleke533@gmail.com from your workspace Google account. Deletion is completed within 30 days after a verified request (unless retention is required by law)."
                                 )
+                            )
+                        }
+                        item {
+                            InfoSectionCard(
+                                title = "6. Contact Information",
+                                body = "Owner / Operator: Adeleke Samuel\nPrivacy / Support Email: samueladeleke533@gmail.com\nMailing Address: Ogun State, Nigeria\nWebsite: https://emailscoutier.web.app\nPrivacy Policy URL: https://emailscoutier.web.app/privacy"
                             )
                         }
                     }
 
                     PublicInfoPage.TERMS -> {
                         item {
-                            PlaceholderNoticeCard()
+                            InfoSectionCard(
+                                title = "Effective & Updated Dates",
+                                body = "Application: EmailScoutier (Free Android App)\nEffective Date: 30 December 2026\nLast Updated: 30 December 2026\nTerms URL: https://emailscoutier.web.app/terms"
+                            )
                         }
                         item {
                             InfoSectionCard(
-                                title = "1. Account Responsibilities",
+                                title = "1. Eligibility & Account Responsibilities",
                                 bullets = listOf(
+                                    "Minimum age to use EmailScoutier is 18.",
                                     "Keep your Google account, Android device, and connected Gmail accounts secure.",
                                     "Only connect Gmail or Google Workspace accounts you own or are explicitly authorized to use.",
                                     "You are responsible for all contacts, messages, and campaigns created in your workspace."
@@ -223,29 +235,13 @@ fun PublicInfoScreen(
                         item {
                             InfoSectionCard(
                                 title = "4. Governing Law & Contact",
-                                body = "Governing Law: [REPLACE: YOUR JURISDICTION]\nOperator: [REPLACE: YOUR LEGAL NAME OR COMPANY NAME]\nSupport Email: [REPLACE: support@yourdomain.com]\nAddress: [REPLACE: YOUR BUSINESS ADDRESS]"
+                                body = "Governing Law: Nigeria\nOwner / Operator: Adeleke Samuel\nPrice: Free\nSupport / Legal Email: samueladeleke533@gmail.com\nMailing Address: Ogun State, Nigeria\nWebsite: https://emailscoutier.web.app\nTerms URL: https://emailscoutier.web.app/terms"
                             )
                         }
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun PlaceholderNoticeCard() {
-    Surface(
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        shape = MaterialTheme.shapes.medium,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Text(
-            text = "Update highlighted [REPLACE: ...] operator details in the public web pages (web-public/) before submitting for Google OAuth verification.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-            modifier = Modifier.padding(12.dp)
-        )
     }
 }
 

@@ -352,7 +352,7 @@ button:focus-visible {
   margin-bottom: 8px;
 }
 
-/* Callouts & Placeholders */
+/* Callouts */
 .callout {
   border-radius: 12px;
   padding: 18px 20px;
@@ -381,18 +381,6 @@ button:focus-visible {
   background: var(--warn-soft);
   border-color: var(--warn-border);
   color: var(--warn-ink);
-}
-
-.placeholder {
-  display: inline-block;
-  padding: 1px 7px;
-  border-radius: 6px;
-  background: var(--warn-soft);
-  border: 1px dashed var(--warn-border);
-  color: var(--warn-ink);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.85em;
-  font-weight: 600;
 }
 
 /* Legal Document Styling */
