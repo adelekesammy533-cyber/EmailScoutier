@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Mail
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.Campaign
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -99,6 +101,7 @@ import com.example.data.auth.signOut
 import com.example.data.model.UiState
 import com.example.data.remote.GmailOAuthManager
 import com.example.ui.screens.AnalyticsScreen
+import com.example.ui.screens.BulkScraperScreen
 import com.example.ui.screens.CampaignsScreen
 import com.example.ui.screens.ContactsScreen
 import com.example.ui.screens.CsvImportScreen
@@ -119,6 +122,7 @@ enum class AppDestination(
     CAMPAIGNS("Campaigns", Icons.Filled.Campaign, Icons.Outlined.Campaign, true),
     CONTACTS("Contacts", Icons.Filled.Contacts, Icons.Outlined.Contacts, true),
     IMPORT_CSV("Import CSV", Icons.Filled.UploadFile, Icons.Outlined.UploadFile, false),
+    EMAIL_SCRAPER("Email Scraper", Icons.Filled.TravelExplore, Icons.Outlined.TravelExplore, false),
     GMAIL_ACCOUNTS("Gmail", Icons.Filled.Mail, Icons.Outlined.MailOutline, false),
     ANALYTICS("Analytics", Icons.Filled.Analytics, Icons.Outlined.Analytics, true),
     NOTIFICATIONS("Notifications", Icons.Filled.Notifications, Icons.Outlined.NotificationsNone, false),
@@ -156,6 +160,7 @@ fun MainAppShell(
     val isSendingDirectEmail by viewModel.isSendingDirectEmail.collectAsStateWithLifecycle()
     val directEmailFeedback by viewModel.directEmailFeedback.collectAsStateWithLifecycle()
     val csvWizard by viewModel.csvWizard.collectAsStateWithLifecycle()
+    val bulkScraperState by viewModel.bulkScraper.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -523,7 +528,8 @@ fun MainAppShell(
                                     onBulkUpdateStatus = { ids, st -> viewModel.bulkUpdateContactStatus(ids, st) },
                                     onCreateList = { n, d -> viewModel.createContactList(n, d) },
                                     onDeleteList = { viewModel.deleteContactList(it) },
-                                    onOpenImportCsv = { navigateTo(AppDestination.IMPORT_CSV) }
+                                    onOpenImportCsv = { navigateTo(AppDestination.IMPORT_CSV) },
+                                    onOpenEmailScraper = { navigateTo(AppDestination.EMAIL_SCRAPER) }
                                 )
 
                                 AppDestination.IMPORT_CSV -> CsvImportScreen(
@@ -537,6 +543,22 @@ fun MainAppShell(
                                     onConfirmImport = { viewModel.confirmCsvImport() },
                                     onResetWizard = { viewModel.resetCsvWizard() },
                                     onNavigateToContacts = { navigateTo(AppDestination.CONTACTS) }
+                                )
+
+                                AppDestination.EMAIL_SCRAPER -> BulkScraperScreen(
+                                    state = bulkScraperState,
+                                    contactLists = contactLists,
+                                    onInputChange = { viewModel.updateScraperInput(it) },
+                                    onToggleContactPages = { viewModel.setScraperCheckContactPages(it) },
+                                    onStartScan = { viewModel.startBulkScrape() },
+                                    onStopScan = { viewModel.stopBulkScrape() },
+                                    onRetryRow = { viewModel.retryScraperRow(it) },
+                                    onRemoveRow = { viewModel.removeScraperRow(it) },
+                                    onClearResults = { viewModel.clearScraperResults() },
+                                    onToggleEmailSelection = { rowId, email -> viewModel.toggleScraperEmailSelection(rowId, email) },
+                                    onSelectAllEmails = { viewModel.selectAllScraperEmails() },
+                                    onImportSelected = { listId, listName -> viewModel.importSelectedScrapedEmails(listId, listName) },
+                                    onNotify = { viewModel.showMessage(it) }
                                 )
 
                                 AppDestination.ANALYTICS -> AnalyticsScreen(

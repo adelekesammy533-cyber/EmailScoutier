@@ -22,6 +22,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,6 +61,15 @@ fun SettingsScreen(
     var notifyComplete by remember { mutableStateOf(true) }
     var notifyError by remember { mutableStateOf(true) }
     var notifyAuth by remember { mutableStateOf(true) }
+    var activeInfoPage by remember { mutableStateOf<PublicInfoPage?>(null) }
+
+    activeInfoPage?.let { page ->
+        PublicInfoScreen(
+            initialPage = page,
+            onClose = { activeInfoPage = null }
+        )
+        return
+    }
 
     LaunchedEffect(loaded) {
         if (loaded != null) {
@@ -243,6 +253,44 @@ fun SettingsScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Sign Out", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+
+                item {
+                    SaaSCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "About & Legal",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                TextButton(
+                                    onClick = { activeInfoPage = PublicInfoPage.HOME },
+                                    modifier = Modifier.testTag("settings_link_overview")
+                                ) {
+                                    Text("Overview")
+                                }
+                                TextButton(
+                                    onClick = { activeInfoPage = PublicInfoPage.PRIVACY },
+                                    modifier = Modifier.testTag("settings_link_privacy")
+                                ) {
+                                    Text("Privacy Policy")
+                                }
+                                TextButton(
+                                    onClick = { activeInfoPage = PublicInfoPage.TERMS },
+                                    modifier = Modifier.testTag("settings_link_terms")
+                                ) {
+                                    Text("Terms")
+                                }
+                            }
+                        }
                     }
                 }
             }

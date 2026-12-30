@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — EmailScoutier</title>
+  <meta name="description" content="Privacy Policy describing how EmailScoutier collects, uses, encrypts, retains, and deletes Google account and Gmail API data, including Google Limited Use disclosures." />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true">E</span>
+        <span>EmailScoutier</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary navigation">
+        <a href="/">Home</a>
+        <a href="/privacy" class="active">Privacy Policy</a>
+        <a href="/terms">Terms of Service</a>
+        <a href="/#support">Support</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="doc-container">
+      <div class="doc-hero">
+        <h1>Privacy Policy</h1>
+        <div class="doc-meta">
+          <span><strong>Application:</strong> EmailScoutier (Android)</span>
+          <span><strong>Effective Date:</strong> <span class="placeholder">[REPLACE: EFFECTIVE DATE]</span></span>
+          <span><strong>Last Updated:</strong> <span class="placeholder">[REPLACE: LAST UPDATED DATE]</span></span>
+        </div>
+      </div>
+
+      <div class="callout callout-warn">
+        <strong>Action Required Before Publishing:</strong> Replace every highlighted
+        <span class="placeholder">[REPLACE: ...]</span> placeholder with your real legal entity name,
+        verified domain, support/privacy email address, business address, and dates before submitting
+        this URL for Google OAuth verification.
+      </div>
+
+      <article class="doc-body">
+        <p>
+          This Privacy Policy explains how <span class="placeholder">[REPLACE: YOUR LEGAL NAME OR COMPANY NAME]</span>
+          (&ldquo;we,&rdquo; &ldquo;our,&rdquo; or &ldquo;us&rdquo;) collects, uses, stores, protects, and deletes information
+          when you use the <strong>EmailScoutier</strong> Android application and related pages at
+          <span class="placeholder">[REPLACE: https://yourdomain.com]</span>.
+        </p>
+
+        <h2>1. Google Account Information We Collect</h2>
+        <p>
+          EmailScoutier uses two separate Google authorization steps, both initiated by you:
+        </p>
+        <ul>
+          <li>
+            <strong>App Sign-In (Firebase Authentication via Google Credential Manager):</strong>
+            We receive your Firebase user ID (<span class="code-inline">uid</span>), Google email address,
+            and display name to create and isolate your private workspace in Cloud Firestore.
+          </li>
+          <li>
+            <strong>Connected Gmail Sender Accounts (Google OAuth 2.0 via Play Services Identity APIs):</strong>
+            When you tap &ldquo;Connect Another Gmail,&rdquo; we collect the authorized Gmail address,
+            Google account identifier (<span class="code-inline">googleAccountId</span>), display name,
+            and profile picture URL (when available) so you can identify and manage each connected sender independently.
+          </li>
+          <li>
+            <strong>User-Entered Workspace Data:</strong>
+            Contact lists, prospect records you add or import via CSV (email, name, company, role, tags, status),
+            campaign drafts and templates, sending intervals/daily quota settings, notifications, and campaign delivery
+            audit logs (recipient email, sender email, status, Gmail API message ID, and error reason).
+          </li>
+        </ul>
+
+        <h2>2. How Gmail Permissions (OAuth Scopes) Are Used</h2>
+        <p>
+          EmailScoutier requests only the following OAuth scopes when you connect a Gmail account:
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>OAuth Scope</th>
+                <th>Purpose in EmailScoutier</th>
+                <th>What We Do Not Do</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="code-inline">openid</span>, <span class="code-inline">email</span>, <span class="code-inline">profile</span></td>
+                <td>Identify the Google account you selected, display your email/name/profile photo in the Gmail Accounts dashboard, and prevent duplicate connections.</td>
+                <td>We do not sell profile data or use it for advertising.</td>
+              </tr>
+              <tr>
+                <td><span class="code-inline">https://www.googleapis.com/auth/gmail.send</span></td>
+                <td>Send direct emails from the &ldquo;Send From&rdquo; composer and send campaign emails strictly through the Gmail account you explicitly assign to that campaign.</td>
+                <td>We do not send emails without your action, and we do not silently substitute or rotate another Gmail account.</td>
+              </tr>
+              <tr>
+                <td><span class="code-inline">https://www.googleapis.com/auth/gmail.readonly</span></td>
+                <td>Call the Gmail profile endpoint (<span class="code-inline">users/me/profile</span>) to verify the connected Gmail email address and check authorization health.</td>
+                <td>We do not read, download, store, index, or train AI models on your Gmail inbox message contents or attachments.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2>3. How Email Addresses &amp; Gmail Data Are Stored and Protected</h2>
+        <ul>
+          <li>
+            <strong>Per-User Database Isolation:</strong>
+            Workspace data is stored in Google Cloud Firestore under your user-scoped path
+            (<span class="code-inline">/users/{uid}/...</span>), including <span class="code-inline">gmail_accounts</span>,
+            <span class="code-inline">contacts</span>, <span class="code-inline">contact_lists</span>,
+            <span class="code-inline">campaigns</span>, <span class="code-inline">logs</span>, and <span class="code-inline">notifications</span>.
+            Zero-trust Firestore Security Rules enforce that only an authenticated user matching <span class="code-inline">request.auth.uid == userId</span>
+            can read or modify their own records.
+          </li>
+          <li>
+            <strong>Encryption in Transit and at Rest:</strong>
+            All network communication with Firebase and the Gmail REST API uses HTTPS/TLS encryption.
+            Google Cloud Firestore encrypts data at rest.
+          </li>
+          <li>
+            <strong>Production Hygiene:</strong>
+            Release builds disable HTTP request logging, omit user identity fields from error logs,
+            and exclude local app preferences and DataStore caches from Android Auto Backup and device-to-device transfer.
+          </li>
+        </ul>
+
+        <h2>4. Access-Token and Refresh-Token Security</h2>
+        <ul>
+          <li>
+            OAuth access tokens are requested directly through Google Play Services
+            <span class="code-inline">Identity.getAuthorizationClient()</span> using user-approved consent dialogs.
+          </li>
+          <li>
+            Active access tokens are held independently per account in protected runtime memory and cleared immediately
+            when you disconnect an account or when a token expires or is rejected.
+          </li>
+          <li>
+            When token material is saved in your private <span class="code-inline">/users/{uid}/gmail_accounts</span>
+            record to support scheduled background campaign delivery via Android WorkManager, it is encrypted using
+            <strong>AES-256-GCM backed by Android Keystore</strong> (<span class="code-inline">TokenCipher</span>).
+            Note: EmailScoutier stores an encrypted Play Services reference marker rather than a raw Google OAuth
+            refresh token or OAuth client secret.
+          </li>
+          <li>
+            <strong>No Embedded Server Secrets:</strong> No Google OAuth client secret, Firebase service account private key,
+            or plaintext refresh token is included in the EmailScoutier application.
+          </li>
+        </ul>
+
+        <h2>5. Google API Services User Data Policy — Limited Use Disclosure</h2>
+        <div class="callout callout-success">
+          <strong>Google Limited Use Commitment:</strong> EmailScoutier&rsquo;s use and transfer to any other app of
+          information received from Google APIs will adhere to the
+          <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener noreferrer">Google API Services User Data Policy</a>,
+          including the <strong>Limited Use</strong> requirements.
+        </div>
+        <ul>
+          <li>We do <strong>not</strong> use Google user data or Gmail data for serving advertisements, retargeting, or personalized ad profiling.</li>
+          <li>We do <strong>not</strong> sell Google user data to third parties or data brokers.</li>
+          <li>We do <strong>not</strong> transfer Google user data to third parties except as necessary to provide and maintain the user-facing features you initiate (Firebase Authentication, Cloud Firestore, and Google&rsquo;s Gmail API), comply with applicable law, or protect against security threats.</li>
+          <li>We do <strong>not</strong> allow humans to read Google user data except with your affirmative consent for specific support requests, as required for security/abuse investigations, or as required by applicable law.</li>
+          <li>We do <strong>not</strong> use Google Workspace or Gmail API data to develop, improve, or train generalized artificial intelligence or machine learning models.</li>
+        </ul>
+
+        <h2>6. Data Sharing</h2>
+        <p>
+          We do not sell, trade, or rent your personal information or contact lists. Your data is processed solely by
+          infrastructure required to operate EmailScoutier:
+        </p>
+        <ul>
+          <li><strong>Google Firebase (Authentication &amp; Cloud Firestore):</strong> Provides user sign-in and encrypted, user-isolated cloud storage.</li>
+          <li><strong>Google Gmail REST API:</strong> Delivers emails you compose or schedule and verifies your connected Gmail profile.</li>
+          <li><strong>Legal Requirements:</strong> We may disclose information if required to do so by law or valid legal process.</li>
+        </ul>
+
+        <h2>7. Data Retention</h2>
+        <p>
+          We retain your workspace records (contacts, campaigns, delivery audit logs, settings, and connected account metadata)
+          for as long as your workspace remains active or until you delete them. When you disconnect a Gmail account,
+          its cached and stored encrypted token fields are immediately cleared.
+        </p>
+
+        <h2>8. Disconnecting Gmail Accounts &amp; Requesting Data Deletion</h2>
+        <p>You control your connected accounts and data at any time:</p>
+        <ul>
+          <li>
+            <strong>Disconnect or remove a Gmail account in-app:</strong>
+            Open <strong>Gmail Accounts</strong>, select the account, and choose <strong>Disconnect</strong> (clears tokens and pauses assigned campaigns)
+            or <strong>Delete</strong> (removes the connection record from your workspace).
+          </li>
+          <li>
+            <strong>Revoke OAuth permissions in Google:</strong>
+            Visit <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener noreferrer">Google Account Permissions</a>
+            and remove access for EmailScoutier at any time.
+          </li>
+          <li>
+            <strong>Delete contacts, lists, and campaigns:</strong>
+            Remove individual contacts, contact lists, campaigns, or notifications directly inside the app.
+          </li>
+          <li>
+            <strong>Request full account &amp; data deletion:</strong>
+            Email <span class="placeholder">[REPLACE: privacy@yourdomain.com]</span> from the Google email address associated with your workspace
+            with the subject line <em>&ldquo;EmailScoutier Data Deletion Request&rdquo;</em>. We will verify ownership and permanently delete your
+            workspace records within <span class="placeholder">[REPLACE: e.g., 30 days]</span> (unless retention is required by law).
+          </li>
+        </ul>
+
+        <h2>9. Security Caveat &amp; Changes to This Policy</h2>
+        <p>
+          While we use industry-standard safeguards including TLS, AES-256-GCM encryption, and per-user Firestore Security Rules,
+          no electronic transmission or storage method is 100% immune from risk. We may update this Privacy Policy as features evolve;
+          material updates will be reflected by updating the &ldquo;Last Updated&rdquo; date above.
+        </p>
+
+        <h2>10. Contact Information</h2>
+        <p>
+          If you have questions about this Privacy Policy or how your data is handled, contact:
+        </p>
+        <p>
+          <strong>Operator / Legal Entity:</strong> <span class="placeholder">[REPLACE: YOUR LEGAL NAME OR COMPANY NAME]</span><br />
+          <strong>Privacy / Support Email:</strong> <span class="placeholder">[REPLACE: privacy@yourdomain.com]</span><br />
+          <strong>Mailing Address:</strong> <span class="placeholder">[REPLACE: YOUR BUSINESS ADDRESS]</span><br />
+          <strong>Website:</strong> <span class="placeholder">[REPLACE: https://yourdomain.com]</span>
+        </p>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p class="footer-note">
+        &copy; <span class="placeholder">[YEAR]</span> <span class="placeholder">[YOUR LEGAL NAME OR COMPANY NAME]</span> · EmailScoutier
+      </p>
+      <div class="footer-links">
+        <a href="/">Home</a>
+        <a href="/privacy">Privacy Policy</a>
+        <a href="/terms">Terms of Service</a>
+        <a href="/#support">Contact</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

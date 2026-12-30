@@ -248,4 +248,11 @@ class MultiGmailIntegrationTest {
             GmailOAuthManager.requestedScopeStrings()
         )
     }
+
+    @Test
+    fun `GmailOAuthManager maps access_denied 403 error to Test User guidance`() {
+        val msg = GmailOAuthManager.formatOAuthFailureMessage("Error 403: access_denied")
+        assertTrue(msg.contains("Test User"))
+        assertTrue(msg.contains("Google Cloud"))
+    }
 }

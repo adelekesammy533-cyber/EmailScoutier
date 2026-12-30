@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -80,6 +81,7 @@ fun ContactsScreen(
     onCreateList: (String, String) -> Unit,
     onDeleteList: (String) -> Unit,
     onOpenImportCsv: () -> Unit,
+    onOpenEmailScraper: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -152,6 +154,16 @@ fun ContactsScreen(
                                 Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("CSV")
+                            }
+                            OutlinedButton(
+                                onClick = onOpenEmailScraper,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("contacts_open_scraper_btn")
+                            ) {
+                                Icon(Icons.Outlined.TravelExplore, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Scrape")
                             }
                         }
                     }

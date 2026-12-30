@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EmailScoutier — Multi-Account Gmail Campaign Management</title>
+  <meta name="description" content="EmailScoutier helps teams manage prospect lists, connect multiple independent Gmail accounts via Google OAuth 2.0, and run compliant email outreach campaigns with real-time delivery audit logs." />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true">E</span>
+        <span>EmailScoutier</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary navigation">
+        <a href="/" class="active">Home</a>
+        <a href="/privacy">Privacy Policy</a>
+        <a href="/terms">Terms of Service</a>
+        <a href="#support">Support</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <span class="eyebrow">Android App · Google OAuth 2.0 · Gmail API</span>
+        <h1>Manage multiple Gmail accounts and outreach campaigns from one workspace</h1>
+        <p class="lead">
+          EmailScoutier is an email prospecting and campaign management application for Android.
+          Connect your own Gmail accounts securely through Google OAuth 2.0, organize contacts,
+          assign one dedicated sender account per campaign, and monitor verified Gmail API delivery logs.
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#features">Explore Features</a>
+          <a class="btn btn-secondary" href="/privacy">Read Privacy Policy</a>
+          <a class="btn btn-secondary" href="/terms">Terms of Service</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="how-it-works">
+      <div class="container">
+        <div class="section-header">
+          <h2>How EmailScoutier Works with Gmail</h2>
+          <p>
+            Every email is sent strictly through the Gmail account you authorize and select.
+            EmailScoutier never sends from unauthorized accounts and never rotates accounts to evade Gmail limits.
+          </p>
+        </div>
+        <div class="steps-grid">
+          <article class="step-card">
+            <span class="step-num">Step 01</span>
+            <h3>Sign in securely</h3>
+            <p>
+              Sign in with Google via Firebase Authentication. Your contacts, campaigns,
+              and settings are isolated to your private workspace (<span class="code-inline">/users/{uid}</span>).
+            </p>
+          </article>
+          <article class="step-card">
+            <span class="step-num">Step 02</span>
+            <h3>Connect Gmail accounts</h3>
+            <p>
+              Connect 50+ independent Gmail or Google Workspace accounts using Google's
+              account selector and OAuth consent screen. Manage status, quotas, and defaults in one searchable dashboard.
+            </p>
+          </article>
+          <article class="step-card">
+            <span class="step-num">Step 03</span>
+            <h3>Assign one sender per campaign</h3>
+            <p>
+              Create or edit a campaign, pick a target contact list, personalize messages
+              with tokens like <span class="code-inline">{{firstName}}</span>, and choose one connected Gmail account as its dedicated sender.
+            </p>
+          </article>
+          <article class="step-card">
+            <span class="step-num">Step 04</span>
+            <h3>Send &amp; audit delivery</h3>
+            <p>
+              Schedule background sending with configurable intervals and daily quotas.
+              Track Gmail API message confirmations, pauses, auth alerts, and skipped suppressed contacts.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-header">
+          <h2>Key Features</h2>
+          <p>Built for clarity, sender accountability, and compliance with Google Workspace policies.</p>
+        </div>
+        <div class="grid">
+          <article class="card">
+            <div class="icon-chip" aria-hidden="true">@</div>
+            <h3>50+ Independent Gmail Connections</h3>
+            <p>
+              Connect multiple Gmail accounts without overwriting existing connections.
+              Duplicate protection checks both Google Account ID and email address, and you can disconnect or reconnect any account individually.
+            </p>
+          </article>
+          <article class="card">
+            <div class="icon-chip" aria-hidden="true">1:1</div>
+            <h3>Strict Single-Sender Campaigns</h3>
+            <p>
+              Each campaign sends exclusively through its assigned Gmail account.
+              If that account disconnects or hits its daily quota, the campaign pauses safely rather than silently switching senders.
+            </p>
+          </article>
+          <article class="card">
+            <div class="icon-chip" aria-hidden="true">CSV</div>
+            <h3>Contacts &amp; CSV Import</h3>
+            <p>
+              Organize prospects into lists, map CSV columns interactively, preview records before import,
+              and track Active, Unsubscribed, Bounced, and Suppressed statuses.
+            </p>
+          </article>
+          <article class="card">
+            <div class="icon-chip" aria-hidden="true">LOG</div>
+            <h3>Grouped View &amp; Audit Logs</h3>
+            <p>
+              View campaigns grouped by Gmail sender with per-account sent/failed totals,
+              live connection status badges, and immutable delivery audit logs recording Gmail message IDs.
+            </p>
+          </article>
+          <article class="card">
+            <div class="icon-chip" aria-hidden="true">SEC</div>
+            <h3>Protected Token Handling</h3>
+            <p>
+              OAuth access tokens are requested via Google Play Services Identity APIs,
+              cached per account in protected memory, and encrypted with AES-256-GCM via Android Keystore when stored for background delivery.
+            </p>
+          </article>
+          <article class="card">
+            <div class="icon-chip" aria-hidden="true">CHK</div>
+            <h3>Compliance &amp; Pause Controls</h3>
+            <p>
+              Configurable sending intervals, per-account daily limits, optional unsubscribe footer text,
+              automatic suppression skipping, and instant Pause / Stop controls.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <div class="callout callout-info">
+          <strong>Google API Permissions Used:</strong> EmailScoutier requests only the minimum scopes needed to connect and send from accounts you choose:
+          <span class="code-inline">openid</span>, <span class="code-inline">email</span>, <span class="code-inline">profile</span>,
+          <span class="code-inline">gmail.send</span>, and <span class="code-inline">gmail.readonly</span> (used only to verify your Gmail address and account profile).
+          Review full details in our <a href="/privacy">Privacy Policy</a>.
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="support">
+      <div class="container">
+        <div class="support-card">
+          <h2 style="margin: 0;">Contact &amp; Support</h2>
+          <p style="margin: 0; color: var(--muted);">
+            For technical support, privacy inquiries, or data deletion requests, contact the application operator below.
+          </p>
+          <p style="margin: 0; color: var(--muted);">
+            <strong>Operator / Legal Entity:</strong> <span class="placeholder">[REPLACE: YOUR LEGAL NAME OR COMPANY NAME]</span><br />
+            <strong>Support Email:</strong> <span class="placeholder">[REPLACE: support@yourdomain.com]</span><br />
+            <strong>Website / Domain:</strong> <span class="placeholder">[REPLACE: https://yourdomain.com]</span><br />
+            <strong>Business Address:</strong> <span class="placeholder">[REPLACE: YOUR BUSINESS ADDRESS]</span>
+          </p>
+          <p style="margin: 0; font-size: 0.875rem; color: var(--subtle);">
+            Tip for deployment: replace all highlighted <span class="placeholder">[REPLACE: ...]</span> values before publishing this page for Google OAuth verification.
+          </p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p class="footer-note">
+        &copy; <span class="placeholder">[YEAR]</span> <span class="placeholder">[YOUR LEGAL NAME OR COMPANY NAME]</span> · EmailScoutier
+      </p>
+      <div class="footer-links">
+        <a href="/">Home</a>
+        <a href="/privacy">Privacy Policy</a>
+        <a href="/terms">Terms of Service</a>
+        <a href="#support">Contact</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

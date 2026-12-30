@@ -29,10 +29,16 @@ import com.example.data.remote.GmailOAuthManager
 import com.example.data.remote.GmailSendOutcome
 import com.example.data.remote.TokenCipher
 import com.example.data.repository.EmailScoutierRepository
+import com.example.scraper.BulkEmailScraper
+import com.example.scraper.DomainScrapeRow
+import com.example.scraper.DomainScrapeStatus
 import com.example.worker.CampaignWorkScheduler
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -45,6 +51,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 data class CsvWizardState(
     val step: Int = 1,
@@ -57,6 +65,22 @@ data class CsvWizardState(
     val importedCount: Int? = null,
     val errorMessage: String? = null
 )
+
+data class BulkScraperUiState(
+    val rawInput: String = "",
+    val checkContactPages: Boolean = true,
+    val rows: List<DomainScrapeRow> = emptyList(),
+    val isRunning: Boolean = false,
+    val isImporting: Boolean = false,
+    val errorMessage: String? = null
+) {
+    val totalCount: Int get() = rows.size
+    val completedCount: Int get() = rows.count { it.status != DomainScrapeStatus.PENDING && it.status != DomainScrapeStatus.RUNNING }
+    val withEmailsCount: Int get() = rows.count { it.emails.isNotEmpty() }
+    val errorOrBlockedCount: Int get() = rows.count { it.status == DomainScrapeStatus.ERROR || it.status == DomainScrapeStatus.BLOCKED_ROBOTS }
+    val uniqueEmailCount: Int get() = rows.flatMap { it.emails }.map { it.lowercase() }.distinct().size
+    val selectedEmailCount: Int get() = rows.flatMap { it.selectedEmails }.map { it.lowercase() }.distinct().size
+}
 
 class EmailScoutierViewModel(
     private val repository: EmailScoutierRepository,
@@ -119,6 +143,10 @@ class EmailScoutierViewModel(
 
     private val _pendingRejectDuplicates = MutableStateFlow(false)
 
+    private val _bulkScraper = MutableStateFlow(BulkScraperUiState())
+    val bulkScraper: StateFlow<BulkScraperUiState> = _bulkScraper.asStateFlow()
+    private var activeScrapeJob: Job? = null
+
     private val _isAuthorizingGmail = MutableStateFlow(false)
     val isAuthorizingGmail: StateFlow<Boolean> = _isAuthorizingGmail.asStateFlow()
 
@@ -159,6 +187,10 @@ class EmailScoutierViewModel(
 
     private fun postToast(msg: String) {
         _snackbarMessage.value = msg
+    }
+
+    fun showMessage(msg: String) {
+        postToast(msg)
     }
 
     // region Gmail OAuth & Accounts
@@ -806,6 +838,218 @@ class EmailScoutierViewModel(
             val res = repository.updateUserSettings(settings)
             postToast(if (res.isSuccess) "Settings saved" else res.exceptionOrNull()?.localizedMessage ?: "Failed to save settings")
         }
+    }
+
+    // endregion
+
+    // region Bulk Email Scraper (Per Domain / URL)
+
+    fun updateScraperInput(text: String) {
+        _bulkScraper.update { it.copy(rawInput = text, errorMessage = null) }
+    }
+
+    fun setScraperCheckContactPages(enabled: Boolean) {
+        _bulkScraper.update { it.copy(checkContactPages = enabled) }
+    }
+
+    fun startBulkScrape() {
+        val current = _bulkScraper.value
+        val inputs = BulkEmailScraper.parseInputLines(current.rawInput)
+        if (inputs.isEmpty()) {
+            _bulkScraper.update { it.copy(errorMessage = "Enter at least one domain or URL (one per line).") }
+            return
+        }
+        activeScrapeJob?.cancel()
+        val initialRows = inputs.map { input ->
+            val previewTarget = BulkEmailScraper.normalizeUrl(input).getOrNull()
+            DomainScrapeRow(
+                input = input,
+                normalizedUrl = previewTarget?.url.orEmpty(),
+                domain = previewTarget?.host.orEmpty(),
+                status = DomainScrapeStatus.PENDING
+            )
+        }
+        _bulkScraper.update {
+            it.copy(
+                rows = initialRows,
+                isRunning = true,
+                errorMessage = null
+            )
+        }
+        val checkSubpages = current.checkContactPages
+        val semaphore = Semaphore(3)
+
+        activeScrapeJob = viewModelScope.launch {
+            try {
+                initialRows.map { row ->
+                    async {
+                        semaphore.withPermit {
+                            updateScraperRow(row.id) { it.copy(status = DomainScrapeStatus.RUNNING, errorMessage = null) }
+                            val result = BulkEmailScraper.scrapeRow(
+                                row = row,
+                                checkContactPages = checkSubpages
+                            )
+                            updateScraperRow(row.id) { result }
+                        }
+                    }
+                }.awaitAll()
+            } catch (e: CancellationException) {
+                _bulkScraper.update { state ->
+                    state.copy(
+                        rows = state.rows.map { r ->
+                            if (r.status == DomainScrapeStatus.PENDING || r.status == DomainScrapeStatus.RUNNING) {
+                                r.copy(status = DomainScrapeStatus.CANCELLED)
+                            } else r
+                        }
+                    )
+                }
+                throw e
+            } finally {
+                _bulkScraper.update { it.copy(isRunning = false) }
+            }
+            val done = _bulkScraper.value
+            postToast("Scan complete: ${done.uniqueEmailCount} unique emails found across ${done.withEmailsCount}/${done.totalCount} domains.")
+        }
+    }
+
+    fun stopBulkScrape() {
+        activeScrapeJob?.cancel()
+        activeScrapeJob = null
+        _bulkScraper.update { state ->
+            state.copy(
+                isRunning = false,
+                rows = state.rows.map { r ->
+                    if (r.status == DomainScrapeStatus.PENDING || r.status == DomainScrapeStatus.RUNNING) {
+                        r.copy(status = DomainScrapeStatus.CANCELLED)
+                    } else r
+                }
+            )
+        }
+        postToast("Domain scan stopped")
+    }
+
+    fun retryScraperRow(rowId: String) {
+        val target = _bulkScraper.value.rows.firstOrNull { it.id == rowId } ?: return
+        val checkSubpages = _bulkScraper.value.checkContactPages
+        viewModelScope.launch {
+            updateScraperRow(rowId) { it.copy(status = DomainScrapeStatus.RUNNING, errorMessage = null) }
+            val result = BulkEmailScraper.scrapeRow(
+                row = target.copy(emails = emptyList(), pagesChecked = emptyList(), selectedEmails = emptySet()),
+                checkContactPages = checkSubpages
+            )
+            updateScraperRow(rowId) { result }
+        }
+    }
+
+    fun removeScraperRow(rowId: String) {
+        _bulkScraper.update { state ->
+            state.copy(rows = state.rows.filterNot { it.id == rowId })
+        }
+    }
+
+    fun clearScraperResults() {
+        activeScrapeJob?.cancel()
+        activeScrapeJob = null
+        _bulkScraper.update {
+            it.copy(rows = emptyList(), isRunning = false, errorMessage = null)
+        }
+    }
+
+    fun toggleScraperEmailSelection(rowId: String, email: String) {
+        updateScraperRow(rowId) { row ->
+            val updated = row.selectedEmails.toMutableSet()
+            if (!updated.add(email)) updated.remove(email)
+            row.copy(selectedEmails = updated)
+        }
+    }
+
+    fun selectAllScraperEmails() {
+        _bulkScraper.update { state ->
+            val allSelected = state.rows.all { r -> r.selectedEmails.size == r.emails.size }
+            state.copy(
+                rows = state.rows.map { r ->
+                    r.copy(selectedEmails = if (allSelected) emptySet() else r.emails.toSet())
+                }
+            )
+        }
+    }
+
+    fun importSelectedScrapedEmails(listId: String, listName: String) {
+        val rows = _bulkScraper.value.rows
+        val existingEmails = (contactsState.value as? UiState.Success)?.data
+            ?.map { it.email.trim().lowercase() }
+            ?.toSet()
+            .orEmpty()
+
+        val seenInBatch = mutableSetOf<String>()
+        val contactsToImport = mutableListOf<Contact>()
+        var duplicateCount = 0
+
+        rows.forEach { row ->
+            row.selectedEmails.forEach { email ->
+                val normalized = email.trim().lowercase()
+                if (normalized.isBlank()) return@forEach
+                if (normalized in existingEmails || !seenInBatch.add(normalized)) {
+                    duplicateCount++
+                } else {
+                    contactsToImport.add(
+                        Contact(
+                            email = normalized,
+                            company = row.domain.removePrefix("www.").take(120),
+                            listId = listId,
+                            listName = listName,
+                            tags = listOf("domain-finder"),
+                            status = ContactStatus.ACTIVE.name
+                        )
+                    )
+                }
+            }
+        }
+
+        if (contactsToImport.isEmpty()) {
+            postToast(
+                if (duplicateCount > 0) "All $duplicateCount selected emails already exist in Contacts."
+                else "Select at least one discovered email to import."
+            )
+            return
+        }
+
+        viewModelScope.launch {
+            _bulkScraper.update { it.copy(isImporting = true) }
+            try {
+                val res = repository.batchImportContacts(
+                    contacts = contactsToImport,
+                    listId = listId,
+                    listName = listName
+                )
+                if (res.isSuccess) {
+                    val inserted = res.getOrDefault(0)
+                    repository.createNotification(
+                        NotificationType.IMPORT_COMPLETED,
+                        "Email Scraper Import Complete",
+                        "Added $inserted contact(s) to $listName ($duplicateCount duplicate(s) skipped)."
+                    )
+                    postToast("Imported $inserted contacts into $listName ($duplicateCount duplicates skipped).")
+                } else {
+                    postToast(res.exceptionOrNull()?.localizedMessage ?: "Failed to import scraped contacts")
+                }
+            } finally {
+                _bulkScraper.update { it.copy(isImporting = false) }
+            }
+        }
+    }
+
+    private fun updateScraperRow(rowId: String, transform: (DomainScrapeRow) -> DomainScrapeRow) {
+        _bulkScraper.update { state ->
+            state.copy(
+                rows = state.rows.map { r -> if (r.id == rowId) transform(r) else r }
+            )
+        }
+    }
+
+    override fun onCleared() {
+        activeScrapeJob?.cancel()
+        super.onCleared()
     }
 
     // endregion

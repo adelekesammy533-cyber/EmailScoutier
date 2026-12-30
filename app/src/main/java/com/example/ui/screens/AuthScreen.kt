@@ -31,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +63,15 @@ fun AuthScreen(
     val credentialManager = remember(context) { CredentialManager.create(context) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var activeInfoPage by remember { mutableStateOf<PublicInfoPage?>(null) }
+
+    activeInfoPage?.let { page ->
+        PublicInfoScreen(
+            initialPage = page,
+            onClose = { activeInfoPage = null }
+        )
+        return
+    }
 
     Box(
         modifier = Modifier
@@ -230,6 +240,33 @@ fun AuthScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = { activeInfoPage = PublicInfoPage.HOME },
+                    modifier = Modifier.testTag("auth_link_overview")
+                ) {
+                    Text("About", style = MaterialTheme.typography.labelMedium)
+                }
+                TextButton(
+                    onClick = { activeInfoPage = PublicInfoPage.PRIVACY },
+                    modifier = Modifier.testTag("auth_link_privacy")
+                ) {
+                    Text("Privacy Policy", style = MaterialTheme.typography.labelMedium)
+                }
+                TextButton(
+                    onClick = { activeInfoPage = PublicInfoPage.TERMS },
+                    modifier = Modifier.testTag("auth_link_terms")
+                ) {
+                    Text("Terms", style = MaterialTheme.typography.labelMedium)
                 }
             }
         }

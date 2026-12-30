@@ -130,7 +130,7 @@ object GmailOAuthManager {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Gmail OAuth authorization failed", e)
-            GmailAuthOutcome.Failed(e.localizedMessage ?: "Gmail OAuth authorization failed")
+            GmailAuthOutcome.Failed(formatOAuthFailureMessage(e.localizedMessage))
         }
     }
 
@@ -139,7 +139,9 @@ object GmailOAuthManager {
         dataIntent: Intent?
     ): GmailAuthOutcome {
         if (dataIntent == null) {
-            return GmailAuthOutcome.Failed("Gmail authorization was cancelled.")
+            return GmailAuthOutcome.Failed(
+                "Gmail authorization was cancelled or blocked by Google (if you saw Error 403: access_denied, add that Gmail address under OAuth consent screen → Test users in Google Cloud)."
+            )
         }
         return try {
             val authContext = context.findActivity() ?: context
@@ -155,7 +157,18 @@ object GmailOAuthManager {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Failed to extract Gmail authorization result", e)
-            GmailAuthOutcome.Failed(e.localizedMessage ?: "Gmail authorization failed")
+            GmailAuthOutcome.Failed(formatOAuthFailureMessage(e.localizedMessage))
+        }
+    }
+
+    internal fun formatOAuthFailureMessage(raw: String?): String {
+        val msg = raw?.trim().orEmpty()
+        val lower = msg.lowercase()
+        return when {
+            lower.contains("access_denied") || lower.contains("403") ->
+                "Access blocked by Google (Error 403: access_denied). Add this Gmail address as a Test User in Google Cloud → OAuth consent screen (Audience), or publish & verify the app."
+            msg.isNotBlank() -> msg
+            else -> "Gmail OAuth authorization failed"
         }
     }
 
