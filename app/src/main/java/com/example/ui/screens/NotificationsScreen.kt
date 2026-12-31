@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.PauseCircleOutline
 import androidx.compose.material.icons.outlined.UploadFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,10 +74,12 @@ fun NotificationsScreen(
     onMarkRead: (String) -> Unit,
     onMarkAllRead: (List<AppNotification>) -> Unit,
     onDeleteNotification: (String) -> Unit,
+    onClearAll: (List<AppNotification>) -> Unit,
     onOpenCampaign: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    var showClearDialog by remember { mutableStateOf(false) }
     var hasNotifPermission by remember {
         mutableStateOf(NotificationHelper.hasNotificationPermission(context))
     }
@@ -98,16 +102,28 @@ fun NotificationsScreen(
                 title = "Notification Center",
                 subtitle = "$unreadCount unread · Real-time backend campaign & OAuth events",
                 action = {
-                    if (unreadCount > 0) {
-                        OutlinedButton(
-                            onClick = { onMarkAllRead(notifications) },
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("notifications_mark_all_read")
-                        ) {
-                            Icon(Icons.Outlined.DoneAll, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Read All")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (unreadCount > 0) {
+                            OutlinedButton(
+                                onClick = { onMarkAllRead(notifications) },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("notifications_mark_all_read")
+                            ) {
+                                Icon(Icons.Outlined.DoneAll, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Read All")
+                            }
+                        }
+                        if (notifications.isNotEmpty()) {
+                            TextButton(
+                                onClick = { showClearDialog = true },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("notifications_clear_all_btn")
+                            ) {
+                                Text("Clear", color = MaterialTheme.colorScheme.error)
+                            }
                         }
                     }
                 }
@@ -270,5 +286,31 @@ fun NotificationsScreen(
                 }
             }
         }
+    }
+
+    if (showClearDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearDialog = false },
+            title = { Text("Clear Activity History?") },
+            text = {
+                Text("This clears all notifications and activity history shown here. Your contacts, campaigns, and Gmail accounts will not be deleted.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearDialog = false
+                        onClearAll(notifications)
+                    },
+                    modifier = Modifier.testTag("confirm_clear_notifications_btn")
+                ) {
+                    Text("Clear Activity")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }

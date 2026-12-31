@@ -12,6 +12,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.example.R
+import com.example.data.local.DashboardHistoryPrefs
 import com.example.data.model.CampaignLogStatus
 import com.example.data.model.CampaignStatus
 import com.example.data.model.Contact
@@ -204,14 +205,25 @@ class CampaignExecutionWorker(
                     continue
                 }
 
-                val personalizedSubject = personalizeTemplate(latestCampaign.subject, contact)
-                val personalizedBody = buildString {
-                    append(personalizeTemplate(latestCampaign.bodyTemplate, contact))
-                    if (settings?.unsubscribeFooterEnabled == true && settings.unsubscribeFooterText.isNotBlank()) {
-                        append("\n\n---\n")
-                        append(settings.unsubscribeFooterText)
-                    }
-                }
+                val historyPrefs = DashboardHistoryPrefs(applicationContext)
+                val savedCta = historyPrefs
+                    .getCampaignCta(userId, campaignId)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: StorePersonalizer.DEFAULT_CTA_TEXT
+                val savedSubjectB = historyPrefs.getCampaignSubjectB(userId, campaignId)
+                val chosenSubjectTemplate = CampaignProTools.pickAbSubject(
+                    subjectA = latestCampaign.subject,
+                    subjectB = savedSubjectB,
+                    recipientKey = contact.email
+                )
+                val personalizedSubject = StorePersonalizer.renderTemplate(chosenSubjectTemplate, contact)
+                val personalizedBody = StorePersonalizer.composeFullPreviewBody(
+                    bodyTemplate = latestCampaign.bodyTemplate,
+                    ctaText = savedCta,
+                    contact = contact,
+                    unsubscribeFooterEnabled = settings?.unsubscribeFooterEnabled == true,
+                    unsubscribeFooterText = settings?.unsubscribeFooterText.orEmpty()
+                )
 
                 var handledRecipient = false
                 var attempts = 0
@@ -437,13 +449,7 @@ class CampaignExecutionWorker(
         const val KEY_CAMPAIGN_ID = "campaign_id"
 
         fun personalizeTemplate(template: String, contact: Contact): String {
-            return template
-                .replace("{{firstName}}", contact.firstName.ifBlank { "there" })
-                .replace("{{lastName}}", contact.lastName)
-                .replace("{{fullName}}", contact.fullName)
-                .replace("{{company}}", contact.company.ifBlank { "your team" })
-                .replace("{{role}}", contact.role)
-                .replace("{{email}}", contact.email)
+            return StorePersonalizer.renderTemplate(template, contact)
         }
     }
 }

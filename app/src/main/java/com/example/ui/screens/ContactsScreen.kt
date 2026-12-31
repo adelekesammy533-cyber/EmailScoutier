@@ -63,6 +63,10 @@ import com.example.csv.CsvImportParser
 import com.example.data.model.Contact
 import com.example.data.model.ContactList
 import com.example.data.model.ContactStatus
+import android.content.Intent
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.ui.platform.LocalContext
+import com.example.worker.CampaignProTools
 import com.example.data.model.UiState
 import com.example.ui.components.ContactStatusBadge
 import com.example.ui.components.EmptyStateCard
@@ -84,6 +88,7 @@ fun ContactsScreen(
     onOpenEmailScraper: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
     var selectedStatusFilter by remember { mutableStateOf<ContactStatus?>(null) }
     var selectedListFilterId by remember { mutableStateOf<String?>(null) }
@@ -210,6 +215,26 @@ fun ContactsScreen(
                                 onClick = { selectedStatusFilter = if (selectedStatusFilter == st) null else st },
                                 label = { Text("${st.label} (${contacts.count { it.contactStatus == st }})") }
                             )
+                        }
+                        if (filteredContacts.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = {
+                                    val csv = CampaignProTools.buildContactsCsv(filteredContacts)
+                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/csv"
+                                        putExtra(Intent.EXTRA_SUBJECT, "EmailScoutier Contacts Export")
+                                        putExtra(Intent.EXTRA_TEXT, csv)
+                                    }
+                                    context.startActivity(Intent.createChooser(intent, "Export contacts CSV"))
+                                },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("contacts_export_csv_btn")
+                            ) {
+                                Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Export CSV")
+                            }
                         }
                     }
                     if (contactLists.isNotEmpty()) {

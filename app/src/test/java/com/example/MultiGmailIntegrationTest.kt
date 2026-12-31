@@ -65,6 +65,27 @@ class MultiGmailIntegrationTest {
                 recordedCalls += bearerToken to decodedMime
                 return Response.success(GmailSendResponse(id = "msg_${recordedCalls.size}"))
             }
+
+            override suspend fun listThreads(
+                bearerToken: String,
+                query: String?,
+                maxResults: Int
+            ): Response<com.example.data.remote.GmailThreadsListResponse> =
+                Response.success(com.example.data.remote.GmailThreadsListResponse())
+
+            override suspend fun getThread(
+                bearerToken: String,
+                threadId: String,
+                format: String
+            ): Response<com.example.data.remote.GmailThreadDetailResponse> =
+                Response.success(com.example.data.remote.GmailThreadDetailResponse(id = threadId))
+
+            override suspend fun modifyMessage(
+                bearerToken: String,
+                messageId: String,
+                body: com.example.data.remote.GmailModifyMessageRequest
+            ): Response<com.example.data.remote.GmailMessageDetail> =
+                Response.success(com.example.data.remote.GmailMessageDetail(id = messageId))
         }
 
         val accounts = (1..60).map { idx ->
@@ -136,6 +157,27 @@ class MultiGmailIntegrationTest {
                 recordedCalls += bearerToken to decodedMime
                 return Response.success(GmailSendResponse(id = "msg_${recordedCalls.size}"))
             }
+
+            override suspend fun listThreads(
+                bearerToken: String,
+                query: String?,
+                maxResults: Int
+            ): Response<com.example.data.remote.GmailThreadsListResponse> =
+                Response.success(com.example.data.remote.GmailThreadsListResponse())
+
+            override suspend fun getThread(
+                bearerToken: String,
+                threadId: String,
+                format: String
+            ): Response<com.example.data.remote.GmailThreadDetailResponse> =
+                Response.success(com.example.data.remote.GmailThreadDetailResponse(id = threadId))
+
+            override suspend fun modifyMessage(
+                bearerToken: String,
+                messageId: String,
+                body: com.example.data.remote.GmailModifyMessageRequest
+            ): Response<com.example.data.remote.GmailMessageDetail> =
+                Response.success(com.example.data.remote.GmailMessageDetail(id = messageId))
         }
 
         val acctA = GmailAccount(id = "a_gmail_com", email = "a@gmail.com", displayName = "Account A", googleAccountId = "sub_a", dailyLimit = 50L, status = GmailAccountStatus.CONNECTED.name, defaultAccount = true)

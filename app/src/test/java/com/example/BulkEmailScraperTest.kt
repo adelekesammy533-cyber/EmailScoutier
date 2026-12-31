@@ -15,7 +15,7 @@ import java.net.InetAddress
 class BulkEmailScraperTest {
 
     @Test
-    fun `parseInputLines splits trims deduplicates and respects batch cap`() {
+    fun `parseInputLines splits trims deduplicates unlimited domains and tracks duplicates`() {
         val raw = """
             acme.io
             https://startup.dev/contact,
@@ -25,8 +25,15 @@ class BulkEmailScraperTest {
         val parsed = BulkEmailScraper.parseInputLines(raw)
         assertEquals(listOf("acme.io", "https://startup.dev/contact", "beta.org"), parsed)
 
-        val oversized = (1..250).joinToString("\n") { "site$it.org" }
-        assertEquals(BulkEmailScraper.MAX_BATCH_DOMAINS, BulkEmailScraper.parseInputLines(oversized).size)
+        val statsSmall = BulkEmailScraper.parseInputWithStats(raw)
+        assertEquals(3, statsSmall.domains.size)
+        assertEquals(1, statsSmall.duplicateCount)
+
+        val largeBatch = (1..500).joinToString("\n") { "site$it.org" } + "\nsite1.org\nSITE250.ORG\nsite500.org/"
+        val statsLarge = BulkEmailScraper.parseInputWithStats(largeBatch)
+        assertEquals(500, statsLarge.domains.size)
+        assertEquals(3, statsLarge.duplicateCount)
+        assertEquals(500, BulkEmailScraper.parseInputLines(largeBatch).size)
     }
 
     @Test
@@ -135,12 +142,112 @@ class BulkEmailScraperTest {
                     normalizedUrl = "https://alpha.io/",
                     domain = "alpha.io",
                     status = DomainScrapeStatus.FOUND,
-                    emails = listOf("a@alpha.io", "b@alpha.io"),
-                    pagesChecked = listOf("https://alpha.io/"),
+                    emails = listOf("a@alpha.io", "owner@gmail.com"),
+                    emailSources = mapOf(
+                        "a@alpha.io" to "https://alpha.io/contact",
+                        "owner@gmail.com" to "https://alpha.io/policies/privacy-policy"
+                    ),
+                    pagesChecked = listOf("https://alpha.io/", "https://alpha.io/contact"),
                     errorMessage = "=SUM(A1:A2)"
                 )
             )
         )
-        assertTrue(csv.contains("\"alpha.io\",\"https://alpha.io/\",\"Found\",\"a@alpha.io; b@alpha.io\",\"1\",\"'=SUM(A1:A2)\""))
+        assertTrue(csv.contains("Email Sources"))
+        assertTrue(
+            csv.contains(
+                "\"alpha.io\",\"https://alpha.io/\",\"Found\",\"a@alpha.io; owner@gmail.com\",\"a@alpha.io (/contact); owner@gmail.com (/policies/privacy-policy)\",\"2\",\"'=SUM(A1:A2)\""
+            )
+        )
+    }
+
+    @Test
+    fun `deep crawl discovers header footer sitemap and policy pages with Gmail and source tracking`() = runTest {
+        val fetcher = object : HttpFetcher {
+            override suspend fun fetchText(url: String): FetchOutcome = when (url) {
+                "https://shop.io/robots.txt" -> FetchOutcome.Ok(
+                    url,
+                    "text/plain",
+                    """
+                    User-agent: *
+                    Allow: /
+                    Disallow: /private-policy
+                    Sitemap: https://shop.io/sitemap_pages.xml
+                    """.trimIndent()
+                )
+                "https://shop.io/" -> FetchOutcome.Ok(
+                    url,
+                    "text/html",
+                    """
+                    <html>
+                      <head>
+                        <script type="application/ld+json">{"@type":"Organization","email":"schema@shop.io"}</script>
+                      </head>
+                      <body>
+                        <header><a href="/pages/contact">Contact</a></header>
+                        <nav><a href="/login">Login</a><a href="/account">Account</a></nav>
+                        <footer>
+                          <a href="/policies/shipping-policy">Shipping</a>
+                          <a href="/private-policy">Private</a>
+                          <a href="https://external.example/contact">External</a>
+                        </footer>
+                      </body>
+                    </html>
+                    """.trimIndent()
+                )
+                "https://shop.io/sitemap_pages.xml" -> FetchOutcome.Ok(
+                    url,
+                    "application/xml",
+                    """
+                    <urlset>
+                      <url><loc>https://shop.io/faq</loc></url>
+                      <url><loc>https://shop.io/checkout</loc></url>
+                      <url><loc>https://shop.io/sitemap_products.xml</loc></url>
+                    </urlset>
+                    """.trimIndent()
+                )
+                "https://shop.io/pages/contact" -> FetchOutcome.Ok(
+                    url,
+                    "text/html",
+                    "<a href='mailto:founder@gmail.com,support@shop.io'>Reach us</a>"
+                )
+                "https://shop.io/policies/shipping-policy" -> FetchOutcome.Ok(
+                    url,
+                    "text/html",
+                    "<div data-email='shipping@shop.io'>Shipping help</div>"
+                )
+                "https://shop.io/faq" -> FetchOutcome.Ok(
+                    url,
+                    "text/html",
+                    "<p>Questions? Email help.desk@gmail.com</p>"
+                )
+                "https://shop.io/private-policy" -> FetchOutcome.Ok(
+                    url,
+                    "text/html",
+                    "<p>blocked@shop.io</p>"
+                )
+                else -> FetchOutcome.HttpError(404, "Not Found")
+            }
+        }
+
+        val result = BulkEmailScraper.scrapeRow(
+            DomainScrapeRow(input = "shop.io"),
+            checkContactPages = true,
+            fetcher = fetcher
+        )
+        assertEquals(DomainScrapeStatus.FOUND, result.status)
+        assertTrue(result.emails.contains("schema@shop.io"))
+        assertTrue(result.emails.contains("support@shop.io"))
+        assertTrue(result.emails.contains("shipping@shop.io"))
+        assertTrue(result.emails.contains("founder@gmail.com"))
+        assertTrue(result.emails.contains("help.desk@gmail.com"))
+        assertFalse("robots-disallowed page must not be crawled", result.emails.contains("blocked@shop.io"))
+        assertFalse("login page must be skipped", result.pagesChecked.any { it.contains("/login") })
+        assertFalse("account page must be skipped", result.pagesChecked.any { it.contains("/account") })
+        assertFalse("checkout page must be skipped", result.pagesChecked.any { it.contains("/checkout") })
+
+        assertEquals("https://shop.io/", result.emailSources["schema@shop.io"])
+        assertEquals("https://shop.io/pages/contact", result.emailSources["founder@gmail.com"])
+        assertEquals("https://shop.io/policies/shipping-policy", result.emailSources["shipping@shop.io"])
+        assertEquals("https://shop.io/faq", result.emailSources["help.desk@gmail.com"])
     }
 }

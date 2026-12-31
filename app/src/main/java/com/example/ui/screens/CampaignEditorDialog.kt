@@ -19,6 +19,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.Check
@@ -48,6 +50,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,29 +68,55 @@ import com.example.data.model.Contact
 import com.example.data.model.ContactList
 import com.example.data.model.GmailAccount
 import com.example.data.model.GmailAccountStatus
+import com.example.scraper.DomainScrapeRow
 import com.example.ui.components.SaaSCard
-import com.example.worker.CampaignExecutionWorker
+import com.example.ui.components.StatusPill
+import com.example.ui.theme.AmberContainerLight
+import com.example.ui.theme.AmberOnContainerLight
+import com.example.ui.theme.CrimsonContainerLight
+import com.example.ui.theme.CrimsonOnContainerLight
+import com.example.ui.theme.EmeraldContainerLight
+import com.example.ui.theme.EmeraldOnContainerLight
+import com.example.worker.CampaignProTools
+import com.example.worker.SpamRiskLevel
+import com.example.worker.StorePersonalizer
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CampaignEditorDialog(
     initialCampaign: Campaign?,
+    initialCtaText: String?,
+    initialSubjectB: String? = null,
     contactLists: List<ContactList>,
     contacts: List<Contact>,
     gmailAccounts: List<GmailAccount>,
+    scrapeRows: List<DomainScrapeRow>,
     defaultIntervalSec: Long,
+    unsubscribeFooterEnabled: Boolean,
+    unsubscribeFooterText: String,
     onDismiss: () -> Unit,
-    onSave: (Campaign, Boolean, Boolean) -> Unit
+    onSave: (Campaign, Boolean, Boolean, String, String) -> Unit
 ) {
     val isNew = initialCampaign == null
-    var name by remember { mutableStateOf(initialCampaign?.name ?: "") }
-    var subject by remember { mutableStateOf(initialCampaign?.subject ?: "") }
-    var bodyTemplate by remember {
-        mutableStateOf(
-            initialCampaign?.bodyTemplate
-                ?: "Hi {{firstName}},\n\nI noticed your work at {{company}} and wanted to share a quick idea.\n\nBest regards,"
-        )
+    val startingCta = initialCtaText?.takeIf { it.isNotBlank() } ?: StorePersonalizer.DEFAULT_CTA_TEXT
+    val startingBody = remember(initialCampaign, startingCta) {
+        val rawBody = initialCampaign?.bodyTemplate
+        if (rawBody.isNullOrBlank()) {
+            StorePersonalizer.DEFAULT_BODY_TEMPLATE
+        } else {
+            val trimmed = rawBody.trim()
+            if (trimmed.lowercase().endsWith(startingCta.lowercase())) {
+                trimmed.dropLast(startingCta.length).trimEnd()
+            } else {
+                trimmed
+            }
+        }
     }
+    var name by remember { mutableStateOf(initialCampaign?.name ?: "") }
+    var subject by remember { mutableStateOf(initialCampaign?.subject ?: "Quick idea for {{store_name}}") }
+    var subjectB by remember { mutableStateOf(initialSubjectB.orEmpty()) }
+    var bodyTemplate by remember { mutableStateOf(startingBody) }
+    var ctaText by remember { mutableStateOf(startingCta) }
 
     var selectedListId by remember { mutableStateOf(initialCampaign?.listId?.ifBlank { "ALL_ACTIVE" } ?: "ALL_ACTIVE") }
     var selectedListName by remember { mutableStateOf(initialCampaign?.listName?.ifBlank { "All Active Contacts" } ?: "All Active Contacts") }
@@ -119,23 +148,25 @@ fun CampaignEditorDialog(
     var showSenderPickerDialog by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
-    val sampleContact = remember(selectedListId, contacts) {
+    val activeRecipientsInList = remember(selectedListId, contacts) {
         val pool = if (selectedListId == "ALL_ACTIVE") contacts else contacts.filter { it.listId == selectedListId }
-        pool.firstOrNull { it.canReceiveEmail } ?: Contact(
-            email = "alex.morgan@acme.io",
+        pool.filter { it.canReceiveEmail }
+    }
+    var previewIndex by remember(selectedListId) { mutableIntStateOf(0) }
+    val safePreviewIndex = if (activeRecipientsInList.isEmpty()) 0 else previewIndex.coerceIn(0, activeRecipientsInList.lastIndex)
+    val sampleContact = remember(activeRecipientsInList, safePreviewIndex) {
+        activeRecipientsInList.getOrNull(safePreviewIndex) ?: Contact(
+            email = "owner@northstar-goods.com",
             firstName = "Alex",
             lastName = "Morgan",
-            company = "Acme Corp",
-            role = "Head of Growth"
+            company = "Northstar Goods",
+            role = "Store Owner",
+            tags = listOf("shopify")
         )
     }
 
-    val recipientCount = remember(selectedListId, contacts) {
-        if (selectedListId == "ALL_ACTIVE") contacts.count { it.canReceiveEmail }
-        else contacts.count { it.listId == selectedListId && it.canReceiveEmail }
-    }
-
-    val tokens = listOf("{{firstName}}", "{{lastName}}", "{{company}}", "{{role}}", "{{email}}")
+    val recipientCount = activeRecipientsInList.size
+    val tokens = StorePersonalizer.AVAILABLE_TOKENS
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -256,15 +287,51 @@ fun CampaignEditorDialog(
                     )
                 }
 
+                Text(
+                    text = "Quick Templates",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CampaignProTools.CAMPAIGN_TEMPLATES.forEach { tpl ->
+                        AssistChip(
+                            onClick = {
+                                subject = tpl.subject
+                                bodyTemplate = tpl.body
+                                ctaText = tpl.cta
+                                validationError = null
+                            },
+                            label = { Text(tpl.label) },
+                            modifier = Modifier.testTag("campaign_template_${tpl.id}")
+                        )
+                    }
+                }
+
                 OutlinedTextField(
                     value = subject,
                     onValueChange = { subject = it; validationError = null },
-                    label = { Text("Email Subject *") },
-                    placeholder = { Text("Quick question for {{company}}") },
+                    label = { Text("Email Subject A *") },
+                    placeholder = { Text("Quick question for {{store_name}}") },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("campaign_subject_input")
+                )
+
+                OutlinedTextField(
+                    value = subjectB,
+                    onValueChange = { subjectB = it },
+                    label = { Text("Email Subject B (Optional A/B Test)") },
+                    placeholder = { Text("Alternate subject split 50/50 per recipient") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("campaign_subject_b_input")
                 )
 
                 Text(
@@ -289,7 +356,10 @@ fun CampaignEditorDialog(
                 OutlinedTextField(
                     value = bodyTemplate,
                     onValueChange = { bodyTemplate = it; validationError = null },
-                    label = { Text("Message Body *") },
+                    label = { Text("Personalized Message Template *") },
+                    supportingText = {
+                        Text("Missing store/contact fields automatically fall back cleanly — raw {{placeholders}} are never sent.")
+                    },
                     minLines = 5,
                     maxLines = 10,
                     modifier = Modifier
@@ -297,14 +367,68 @@ fun CampaignEditorDialog(
                         .testTag("campaign_body_input")
                 )
 
-                // Live Preview
+                OutlinedTextField(
+                    value = ctaText,
+                    onValueChange = { ctaText = it },
+                    label = { Text("Call to Action (always appended at end)") },
+                    placeholder = { Text(StorePersonalizer.DEFAULT_CTA_TEXT) },
+                    supportingText = {
+                        Text("Appended automatically after your message and before your opt-out footer.")
+                    },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("campaign_cta_input")
+                )
+
+                // Live Preview for a single recipient
                 SaaSCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(14.dp)) {
-                        Text(
-                            text = "Live Preview (${sampleContact.email})",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (activeRecipientsInList.isEmpty()) {
+                                        "Sample Preview (${sampleContact.email})"
+                                    } else {
+                                        "Recipient Preview (${safePreviewIndex + 1}/${activeRecipientsInList.size})"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = sampleContact.email,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (activeRecipientsInList.size > 1) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = {
+                                            previewIndex = if (safePreviewIndex == 0) activeRecipientsInList.lastIndex else safePreviewIndex - 1
+                                        },
+                                        modifier = Modifier.testTag("campaign_preview_prev_btn")
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Previous recipient")
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            previewIndex = (safePreviewIndex + 1) % activeRecipientsInList.size
+                                        },
+                                        modifier = Modifier.testTag("campaign_preview_next_btn")
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = "Next recipient")
+                                    }
+                                }
+                            }
+                        }
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = "From: ${selectedSenderAccount?.email ?: "(Select Gmail Sender)"}",
@@ -313,16 +437,62 @@ fun CampaignEditorDialog(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Subject: ${CampaignExecutionWorker.personalizeTemplate(subject.ifBlank { "(No subject)" }, sampleContact)}",
+                            text = "Subject: ${StorePersonalizer.renderTemplate(subject.ifBlank { "(No subject)" }, sampleContact, scrapeRows)}",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = CampaignExecutionWorker.personalizeTemplate(bodyTemplate, sampleContact),
+                            text = StorePersonalizer.composeFullPreviewBody(
+                                bodyTemplate = bodyTemplate,
+                                ctaText = ctaText,
+                                contact = sampleContact,
+                                scrapeRows = scrapeRows,
+                                unsubscribeFooterEnabled = unsubscribeFooterEnabled,
+                                unsubscribeFooterText = unsubscribeFooterText
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                }
+
+                val spamReport = remember(subject, bodyTemplate, ctaText, unsubscribeFooterEnabled) {
+                    CampaignProTools.analyzeSpamRisk(
+                        subject = subject,
+                        body = "$bodyTemplate\n$ctaText",
+                        hasUnsubscribeFooter = unsubscribeFooterEnabled
+                    )
+                }
+                SaaSCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Spam-Risk Check",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            val (bg, fg) = when (spamReport.level) {
+                                SpamRiskLevel.LOW -> EmeraldContainerLight to EmeraldOnContainerLight
+                                SpamRiskLevel.MEDIUM -> AmberContainerLight to AmberOnContainerLight
+                                SpamRiskLevel.HIGH -> CrimsonContainerLight to CrimsonOnContainerLight
+                            }
+                            StatusPill(text = spamReport.level.label, containerColor = bg, contentColor = fg)
+                        }
+                        spamReport.hints.forEach { hint ->
+                            Text(
+                                text = "• $hint",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
 
@@ -402,6 +572,7 @@ fun CampaignEditorDialog(
                             val scheduledEpoch = if (scheduleDelayMinutes > 0L) {
                                 System.currentTimeMillis() + scheduleDelayMinutes * 60_000L
                             } else 0L
+                            val effectiveCta = ctaText.trim().ifBlank { StorePersonalizer.DEFAULT_CTA_TEXT }
                             val camp = (initialCampaign ?: Campaign()).copy(
                                 name = name.trim(),
                                 subject = subject.trim(),
@@ -415,7 +586,7 @@ fun CampaignEditorDialog(
                                 intervalSeconds = intervalSeconds,
                                 scheduledAtEpochMs = scheduledEpoch
                             )
-                            onSave(camp, isNew, false)
+                            onSave(camp, isNew, false, effectiveCta, subjectB.trim())
                         },
                         modifier = Modifier
                             .weight(1f)
@@ -443,6 +614,7 @@ fun CampaignEditorDialog(
                             val scheduledEpoch = if (scheduleDelayMinutes > 0L) {
                                 System.currentTimeMillis() + scheduleDelayMinutes * 60_000L
                             } else 0L
+                            val effectiveCta = ctaText.trim().ifBlank { StorePersonalizer.DEFAULT_CTA_TEXT }
                             val camp = (initialCampaign ?: Campaign()).copy(
                                 name = name.trim(),
                                 subject = subject.trim(),
@@ -456,7 +628,7 @@ fun CampaignEditorDialog(
                                 intervalSeconds = intervalSeconds,
                                 scheduledAtEpochMs = scheduledEpoch
                             )
-                            onSave(camp, isNew, true)
+                            onSave(camp, isNew, true, effectiveCta, subjectB.trim())
                         },
                         modifier = Modifier
                             .weight(1f)

@@ -1095,5 +1095,34 @@ class EmailScoutierRepository(
         }
     }
 
+    suspend fun clearAllNotifications(notificationIds: List<String>): Result<Int> {
+        var docPath = "users/unauthenticated/notifications"
+        return try {
+            val uid = requireUserId()
+            val col = userDoc(uid).collection("notifications")
+            docPath = col.path
+            val idsToDelete = if (notificationIds.isNotEmpty()) {
+                notificationIds.filter { it.isNotBlank() }.distinct()
+            } else {
+                col.get().await().documents.map { it.id }
+            }
+            var deleted = 0
+            idsToDelete.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { id ->
+                    batch.delete(col.document(id))
+                    deleted++
+                }
+                batch.commit().await()
+            }
+            Result.success(deleted)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
     // endregion
 }

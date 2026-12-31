@@ -16,14 +16,17 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddCircleOutline
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.CheckCircleOutline
 import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.MarkEmailRead
 import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.UploadFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -31,13 +34,19 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.local.HistoryClearState
 import com.example.data.model.Campaign
 import com.example.data.model.CampaignStatus
 import com.example.data.model.Contact
@@ -65,16 +74,49 @@ fun DashboardScreen(
     contactsState: UiState<List<Contact>>,
     campaignsState: UiState<List<Campaign>>,
     gmailAccountsState: UiState<List<GmailAccount>>,
+    historyClearState: HistoryClearState,
+    recentScrapeDomainsCount: Int,
+    recentScrapeEmailsCount: Int,
+    syncedInboxUnreadCount: Int? = null,
+    syncedReplyThreadsCount: Int? = null,
     onCreateCampaign: () -> Unit,
     onOpenImportCsv: () -> Unit,
     onOpenGmailAccounts: () -> Unit,
+    onOpenInbox: () -> Unit = {},
+    onOpenAssistant: () -> Unit = {},
     onOpenCampaignDetail: (String) -> Unit,
     onViewAllCampaigns: () -> Unit,
+    onClearRecentAnalysis: () -> Unit,
+    onClearActivity: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val contacts = (contactsState as? UiState.Success)?.data
     val campaigns = (campaignsState as? UiState.Success)?.data
     val accounts = (gmailAccountsState as? UiState.Success)?.data
+
+    var showClearAnalysisDialog by remember { mutableStateOf(false) }
+    var showClearActivityDialog by remember { mutableStateOf(false) }
+
+    val analysisCampaigns = remember(campaigns, historyClearState.recentAnalysisClearedAtMs) {
+        val list = campaigns.orEmpty()
+        if (historyClearState.recentAnalysisClearedAtMs <= 0L) list
+        else list.filter { camp ->
+            val tsMs = (camp.updatedAt ?: camp.createdAt)?.toDate()?.time ?: 0L
+            tsMs > historyClearState.recentAnalysisClearedAtMs
+        }
+    }
+
+    val recentActivityCampaigns = remember(campaigns, historyClearState.activityClearedAtMs) {
+        val list = campaigns.orEmpty()
+        val filtered = if (historyClearState.activityClearedAtMs <= 0L) list
+        else list.filter { camp ->
+            val tsMs = (camp.updatedAt ?: camp.createdAt)?.toDate()?.time ?: 0L
+            tsMs > historyClearState.activityClearedAtMs
+        }
+        filtered.take(5)
+    }
+
+    val hasAnalysisHistory = analysisCampaigns.isNotEmpty() || recentScrapeDomainsCount > 0
 
     val isLoading = contacts == null && campaigns == null && accounts == null &&
         (contactsState is UiState.Loading || campaignsState is UiState.Loading)
@@ -143,6 +185,41 @@ fun DashboardScreen(
                 }
             }
 
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onOpenInbox,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("dashboard_open_inbox_btn")
+                    ) {
+                        Icon(Icons.Outlined.Inbox, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        val label = if (syncedInboxUnreadCount != null && syncedInboxUnreadCount > 0) {
+                            "Inbox ($syncedInboxUnreadCount)"
+                        } else {
+                            "Gmail Inbox"
+                        }
+                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenAssistant,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("dashboard_open_assistant_btn")
+                    ) {
+                        Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("AI Assistant", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+
             // KPI grid (2 columns per row)
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -185,6 +262,44 @@ fun DashboardScreen(
                             subtitle = "$connectedGmail/$totalGmail Gmail connected",
                             icon = if (failedEmails > 0L) Icons.Outlined.ErrorOutline else Icons.Outlined.CheckCircleOutline,
                             accentColor = if (failedEmails > 0L) CrimsonError else AmberWarning,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        val repliesText = syncedReplyThreadsCount?.toString() ?: "—"
+                        val repliesSubtitle = if (syncedReplyThreadsCount == null) {
+                            "Sync Gmail Inbox to measure"
+                        } else {
+                            "${syncedInboxUnreadCount ?: 0} unread in inbox"
+                        }
+                        MetricKpiCard(
+                            label = "Replies (Inbox)",
+                            value = repliesText,
+                            subtitle = repliesSubtitle,
+                            icon = Icons.Outlined.Inbox,
+                            accentColor = CobaltPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        val replyRateValue = if (syncedReplyThreadsCount != null && submittedEmails > 0L) {
+                            val pct = (syncedReplyThreadsCount.toDouble() / submittedEmails.toDouble()) * 100.0
+                            String.format("%.1f%%", pct.coerceAtMost(100.0))
+                        } else {
+                            "—"
+                        }
+                        val replyRateSubtitle = when {
+                            syncedReplyThreadsCount == null -> "Open Gmail Inbox to sync"
+                            submittedEmails == 0L -> "No sent emails yet"
+                            else -> "Replies ÷ submitted emails"
+                        }
+                        MetricKpiCard(
+                            label = "Reply Rate",
+                            value = replyRateValue,
+                            subtitle = replyRateSubtitle,
+                            icon = Icons.Outlined.MarkEmailRead,
+                            accentColor = EmeraldSuccess,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -239,9 +354,42 @@ fun DashboardScreen(
                 }
             }
 
-            // Performance Chart
+            // Recent Analysis Section
             item {
-                CampaignPerformanceBarChart(campaigns = campaigns.orEmpty())
+                SectionHeader(
+                    title = "Recent Analysis",
+                    subtitle = if (recentScrapeDomainsCount > 0) {
+                        "$recentScrapeDomainsCount domain(s) scanned · $recentScrapeEmailsCount email(s) found"
+                    } else {
+                        "Campaign performance & domain scan insights"
+                    },
+                    action = {
+                        if (hasAnalysisHistory) {
+                            TextButton(
+                                onClick = { showClearAnalysisDialog = true },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("dashboard_clear_analysis_btn")
+                            ) {
+                                Text("Clear", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                )
+            }
+
+            if (hasAnalysisHistory) {
+                item {
+                    CampaignPerformanceBarChart(campaigns = analysisCampaigns)
+                }
+            } else {
+                item {
+                    EmptyStateCard(
+                        title = "No recent analysis",
+                        description = "Run a campaign or scan domains in the Bulk Email Scraper to view fresh analysis here.",
+                        icon = Icons.Outlined.Campaign
+                    )
+                }
             }
 
             // Recent Campaign Activity Header
@@ -249,29 +397,46 @@ fun DashboardScreen(
                 SectionHeader(
                     title = "Recent Campaign Activity",
                     action = {
-                        if (!campaigns.isNullOrEmpty()) {
-                            OutlinedButton(
-                                onClick = onViewAllCampaigns,
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("dashboard_view_all_campaigns_btn")
-                            ) {
-                                Text("View All")
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (recentActivityCampaigns.isNotEmpty()) {
+                                TextButton(
+                                    onClick = { showClearActivityDialog = true },
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("dashboard_clear_activity_btn")
+                                ) {
+                                    Text("Clear", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                            if (!campaigns.isNullOrEmpty()) {
+                                OutlinedButton(
+                                    onClick = onViewAllCampaigns,
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("dashboard_view_all_campaigns_btn")
+                                ) {
+                                    Text("View All")
+                                }
                             }
                         }
                     }
                 )
             }
 
-            val recent = campaigns.orEmpty().take(5)
+            val recent = recentActivityCampaigns
             if (recent.isEmpty()) {
+                val clearedByUser = !campaigns.isNullOrEmpty() && historyClearState.activityClearedAtMs > 0L
                 item {
                     EmptyStateCard(
-                        title = "No campaigns created yet",
-                        description = "Create your first outreach campaign or import a CSV prospect list to begin sending.",
+                        title = if (clearedByUser) "Recent activity cleared" else "No campaigns created yet",
+                        description = if (clearedByUser) {
+                            "Your contacts, campaigns, and Gmail accounts are still safe. New campaign updates will appear here."
+                        } else {
+                            "Create your first outreach campaign or import a CSV prospect list to begin sending."
+                        },
                         icon = Icons.Outlined.PlayArrow,
-                        actionLabel = "Create First Campaign",
-                        onAction = onCreateCampaign,
+                        actionLabel = if (clearedByUser) "View All Campaigns" else "Create First Campaign",
+                        onAction = if (clearedByUser) onViewAllCampaigns else onCreateCampaign,
                         actionTag = "dashboard_empty_create_campaign_btn"
                     )
                 }
@@ -337,5 +502,57 @@ fun DashboardScreen(
                 }
             }
         }
+    }
+
+    if (showClearAnalysisDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearAnalysisDialog = false },
+            title = { Text("Clear Recent Analysis?") },
+            text = {
+                Text("This clears only the Recent Analysis history shown on the dashboard and recent domain scan results. Your contacts, campaigns, and Gmail accounts will not be deleted.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearAnalysisDialog = false
+                        onClearRecentAnalysis()
+                    },
+                    modifier = Modifier.testTag("confirm_clear_analysis_btn")
+                ) {
+                    Text("Clear Analysis")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearAnalysisDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showClearActivityDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearActivityDialog = false },
+            title = { Text("Clear Recent Activity?") },
+            text = {
+                Text("This clears only your recent activity history from the dashboard. Your contacts, campaigns, and Gmail accounts will not be deleted.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearActivityDialog = false
+                        onClearActivity()
+                    },
+                    modifier = Modifier.testTag("confirm_clear_activity_btn")
+                ) {
+                    Text("Clear Activity")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearActivityDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }

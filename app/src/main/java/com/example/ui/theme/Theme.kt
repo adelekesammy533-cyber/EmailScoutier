@@ -80,6 +80,19 @@ val EmailScoutierShapes = Shapes(
     extraLarge = RoundedCornerShape(24.dp)
 )
 
+enum class ThemeMode(val label: String) {
+    SYSTEM("System"),
+    DARK("Dark"),
+    LIGHT("Light");
+
+    companion object {
+        fun fromStored(value: String?): ThemeMode =
+            entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: SYSTEM
+    }
+}
+
+val LocalIsDarkTheme = androidx.compose.runtime.staticCompositionLocalOf { false }
+
 @Composable
 fun EmailScoutierTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
@@ -87,10 +100,12 @@ fun EmailScoutierTheme(
 ) {
     val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = Typography,
-        shapes = EmailScoutierShapes,
-        content = content
-    )
+    androidx.compose.runtime.CompositionLocalProvider(LocalIsDarkTheme provides darkTheme) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = Typography,
+            shapes = EmailScoutierShapes,
+            content = content
+        )
+    }
 }

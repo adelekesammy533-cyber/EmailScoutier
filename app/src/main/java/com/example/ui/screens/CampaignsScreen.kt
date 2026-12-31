@@ -63,6 +63,7 @@ import com.example.data.model.ContactList
 import com.example.data.model.GmailAccount
 import com.example.data.model.GmailAccountStatus
 import com.example.data.model.UiState
+import com.example.scraper.DomainScrapeRow
 import com.example.ui.components.CampaignStatusBadge
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorBannerCard
@@ -75,6 +76,11 @@ import com.example.ui.components.formatEpochShort
 import com.example.ui.components.formatTimestampShort
 import com.example.ui.theme.MonoFontFamily
 
+import android.content.Intent
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.ui.platform.LocalContext
+import com.example.worker.CampaignProTools
+
 @Composable
 fun CampaignsScreen(
     campaignsState: UiState<List<Campaign>>,
@@ -83,9 +89,14 @@ fun CampaignsScreen(
     gmailAccounts: List<GmailAccount>,
     selectedCampaignId: String?,
     selectedCampaignLogsState: UiState<List<CampaignLog>>,
+    scrapeRows: List<DomainScrapeRow>,
+    campaignCtas: Map<String, String>,
+    campaignSubjectBs: Map<String, String> = emptyMap(),
     defaultIntervalSec: Long,
+    unsubscribeFooterEnabled: Boolean,
+    unsubscribeFooterText: String,
     onSelectCampaign: (String?) -> Unit,
-    onSaveCampaign: (Campaign, Boolean, Boolean) -> Unit,
+    onSaveCampaign: (Campaign, Boolean, Boolean, String, String) -> Unit,
     onStartOrResume: (Campaign) -> Unit,
     onPause: (Campaign) -> Unit,
     onStop: (Campaign) -> Unit,
@@ -327,13 +338,18 @@ fun CampaignsScreen(
     if (isEditorOpen) {
         CampaignEditorDialog(
             initialCampaign = editingCampaign,
+            initialCtaText = editingCampaign?.id?.let { campaignCtas[it] },
+            initialSubjectB = editingCampaign?.id?.let { campaignSubjectBs[it] },
             contactLists = contactLists,
             contacts = contacts,
             gmailAccounts = gmailAccounts,
+            scrapeRows = scrapeRows,
             defaultIntervalSec = defaultIntervalSec,
+            unsubscribeFooterEnabled = unsubscribeFooterEnabled,
+            unsubscribeFooterText = unsubscribeFooterText,
             onDismiss = { isEditorOpen = false },
-            onSave = { camp, isNew, launch ->
-                onSaveCampaign(camp, isNew, launch)
+            onSave = { camp, isNew, launch, cta, subjectB ->
+                onSaveCampaign(camp, isNew, launch, cta, subjectB)
                 isEditorOpen = false
             }
         )
@@ -587,6 +603,7 @@ private fun CampaignDetailView(
     onEdit: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val perAccountStats = remember(campaign, logsState) {
         val logs = (logsState as? UiState.Success)?.data.orEmpty()
         val allSenders = (campaign.resolvedSenderEmails() + logs.map { it.senderEmail })
@@ -704,6 +721,27 @@ private fun CampaignDetailView(
                             Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Duplicate")
+                        }
+                        val loadedLogs = (logsState as? UiState.Success)?.data.orEmpty()
+                        if (loadedLogs.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = {
+                                    val csv = CampaignProTools.buildCampaignResultsCsv(campaign, loadedLogs)
+                                    val share = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/csv"
+                                        putExtra(Intent.EXTRA_SUBJECT, "Campaign Results - ${campaign.name}")
+                                        putExtra(Intent.EXTRA_TEXT, csv)
+                                    }
+                                    context.startActivity(Intent.createChooser(share, "Export campaign results CSV"))
+                                },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("campaign_export_csv_btn")
+                            ) {
+                                Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Export CSV")
+                            }
                         }
                     }
                 }

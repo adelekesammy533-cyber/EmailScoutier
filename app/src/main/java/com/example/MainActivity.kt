@@ -49,14 +49,29 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.local.DashboardHistoryPrefs
+import com.example.ui.theme.ThemeMode
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         NotificationHelper.ensureChannels(this)
         val firebaseStatus = FirebaseInitializer.ensureInitialized(this)
+        val historyPrefs = DashboardHistoryPrefs(applicationContext)
         setContent {
-            EmailScoutierTheme {
+            val storedMode by remember(historyPrefs) {
+                historyPrefs.observeThemeMode()
+            }.collectAsStateWithLifecycle(initialValue = "SYSTEM")
+            val themeMode = ThemeMode.fromStored(storedMode)
+            val isDark = when (themeMode) {
+                ThemeMode.DARK -> true
+                ThemeMode.LIGHT -> false
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
+            }
+            EmailScoutierTheme(darkTheme = isDark) {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     if (firebaseStatus.initialized) {
                         AppNavigation()

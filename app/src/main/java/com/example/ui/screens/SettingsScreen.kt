@@ -39,6 +39,15 @@ import com.example.data.model.UserSettings
 import com.example.ui.components.ErrorBannerCard
 import com.example.ui.components.LoadingStateBox
 import com.example.ui.components.SaaSCard
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material3.FilterChip
+import androidx.compose.ui.platform.LocalContext
+import com.example.BuildConfig
+import com.example.ui.components.HelpHintBanner
+import com.example.ui.theme.ThemeMode
 import com.example.ui.components.SectionHeader
 
 @Composable
@@ -46,10 +55,14 @@ fun SettingsScreen(
     settingsState: UiState<UserSettings?>,
     userDisplayName: String,
     userEmail: String,
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    onSelectThemeMode: (ThemeMode) -> Unit = {},
     onSaveSettings: (UserSettings) -> Unit,
     onSignOut: () -> Unit,
+    onNotify: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val loaded = (settingsState as? UiState.Success)?.data
 
     var displayName by remember { mutableStateOf(userDisplayName) }
@@ -95,6 +108,35 @@ fun SettingsScreen(
                 title = "Workspace Settings",
                 subtitle = "Account profile, sending quotas, and compliance defaults"
             )
+        }
+
+        item {
+            SaaSCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Appearance",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                    Text(
+                        text = "Switch between System, Dark Obsidian, or Light mode.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ThemeMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = themeMode == mode,
+                                onClick = { onSelectThemeMode(mode) },
+                                label = { Text(mode.label) },
+                                modifier = Modifier.testTag("settings_theme_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         when (settingsState) {
@@ -253,6 +295,87 @@ fun SettingsScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Sign Out", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+
+                item {
+                    SaaSCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Updates & Backup",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                            Text(
+                                text = "Installed version: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        try {
+                                            val intent = Intent(
+                                                Intent.ACTION_VIEW,
+                                                Uri.parse("https://emailscoutier.web.app/download")
+                                            )
+                                            context.startActivity(intent)
+                                        } catch (_: Exception) {
+                                            onNotify("Open https://emailscoutier.web.app/download in your browser.")
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("settings_check_updates_btn")
+                                ) {
+                                    Icon(Icons.Outlined.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Check Updates")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val backupJson = """
+                                            {
+                                              "app": "EmailScoutier",
+                                              "version": "${BuildConfig.VERSION_NAME}",
+                                              "versionCode": ${BuildConfig.VERSION_CODE},
+                                              "displayName": "${displayName.replace("\"", "\\\"")}",
+                                              "dailySendQuota": ${(dailyQuota.toLongOrNull() ?: 200L).coerceIn(1L, 5000L)},
+                                              "defaultSendIntervalSec": ${(defaultInterval.toLongOrNull() ?: 15L).coerceIn(3L, 3600L)},
+                                              "unsubscribeFooterEnabled": $footerEnabled,
+                                              "unsubscribeFooterText": "${footerText.replace("\"", "\\\"").replace("\n", "\\n")}",
+                                              "themeMode": "${themeMode.name}",
+                                              "notifyCampaignStart": $notifyStart,
+                                              "notifyCampaignComplete": $notifyComplete,
+                                              "notifyCampaignError": $notifyError,
+                                              "notifyGmailAuth": $notifyAuth
+                                            }
+                                        """.trimIndent()
+                                        val share = Intent(Intent.ACTION_SEND).apply {
+                                            type = "application/json"
+                                            putExtra(Intent.EXTRA_SUBJECT, "EmailScoutier Settings Backup")
+                                            putExtra(Intent.EXTRA_TEXT, backupJson)
+                                        }
+                                        context.startActivity(Intent.createChooser(share, "Export settings backup"))
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("settings_backup_export_btn")
+                                ) {
+                                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Export Backup")
+                                }
+                            }
+                            HelpHintBanner(text = "Backups exclude OAuth tokens and passwords for your security.")
+                        }
                     }
                 }
 

@@ -57,6 +57,16 @@ import com.example.ui.theme.EmeraldContainerLight
 import com.example.ui.theme.EmeraldOnContainerLight
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.MonoFontFamily
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.material.icons.outlined.Lightbulb
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.Brush
+import com.example.ui.theme.LocalIsDarkTheme
 import com.google.firebase.Timestamp
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -67,14 +77,126 @@ fun SaaSCard(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
+    val isDark = LocalIsDarkTheme.current
+    val container = if (isDark) {
+        MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val borderColor = if (isDark) {
+        Color.White.copy(alpha = 0.09f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
     Card(
         modifier = modifier,
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        colors = CardDefaults.cardColors(containerColor = container),
+        border = BorderStroke(1.dp, borderColor),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 4.dp else 1.dp)
     ) {
         content()
+    }
+}
+
+@Composable
+fun HelpHintBanner(
+    text: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.2f))
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Lightbulb,
+                contentDescription = "Tip",
+                tint = MaterialTheme.colorScheme.secondary,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+        }
+    }
+}
+
+@Composable
+fun SkeletonLoadingCard(
+    modifier: Modifier = Modifier,
+    heightDp: Int = 88
+) {
+    val transition = rememberInfiniteTransition(label = "skeleton_shimmer")
+    val shimmerOffset by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1000f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "shimmer_x"
+    )
+    val base = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+    val highlight = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
+    val brush = Brush.linearGradient(
+        colors = listOf(base, highlight, base),
+        start = Offset(shimmerOffset - 300f, 0f),
+        end = Offset(shimmerOffset, 120f)
+    )
+    SaaSCard(modifier = modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(heightDp.dp)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.45f)
+                    .height(14.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(brush)
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.85f)
+                    .height(12.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(brush)
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.6f)
+                    .height(10.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(brush)
+            )
+        }
+    }
+}
+
+@Composable
+fun SkeletonLoadingList(
+    count: Int = 3,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        repeat(count) {
+            SkeletonLoadingCard()
+        }
     }
 }
 
@@ -307,21 +429,48 @@ fun EmptyStateCard(
 
 @Composable
 fun LoadingStateBox(label: String = "Loading workspace data...") {
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(40.dp),
-        contentAlignment = Alignment.Center
+            .padding(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            CircularProgressIndicator(modifier = Modifier.size(32.dp), strokeWidth = 3.dp)
-            Spacer(modifier = Modifier.height(12.dp))
+        SkeletonLoadingList(count = 2)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
             Text(
                 text = label,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+    }
+}
+
+fun friendlyErrorMessage(raw: String?): String {
+    val msg = raw?.trim().orEmpty()
+    val lower = msg.lowercase(Locale.ROOT)
+    return when {
+        msg.isBlank() -> "Something went wrong. Please try again."
+        "permission_denied" in lower || "missing or insufficient permissions" in lower ->
+            "Access was denied for this workspace record. Please sign out and back in, then retry."
+        "401" in lower || "unauthenticated" in lower || "invalid credentials" in lower ->
+            "Your Gmail authorization expired. Reconnect this account in Gmail Accounts."
+        "403" in lower && "insufficient" in lower ->
+            "This Gmail account needs extra permission for that action. Reconnect or use supported read/send actions."
+        "403" in lower ->
+            "Google blocked this request (403). Verify the Gmail address is an approved test user and Gmail API is enabled."
+        "429" in lower || "quota" in lower || "rate limit" in lower ->
+            "Gmail rate limit reached. Wait a few minutes or lower sending speed, then retry."
+        "timeout" in lower || "timed out" in lower ->
+            "The connection timed out. Check your internet connection and try again."
+        "unable to resolve host" in lower || "unknownhost" in lower || "network" in lower ->
+            "No internet connection or server unreachable. Please check your connection and try again."
+        else -> msg
     }
 }
 
@@ -345,7 +494,7 @@ fun ErrorBannerCard(message: String, modifier: Modifier = Modifier) {
             )
             Spacer(modifier = Modifier.width(10.dp))
             Text(
-                text = message,
+                text = friendlyErrorMessage(message),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onErrorContainer
             )

@@ -32,6 +32,7 @@ data class DomainScrapeRow(
     val domain: String = "",
     val status: DomainScrapeStatus = DomainScrapeStatus.PENDING,
     val emails: List<String> = emptyList(),
+    val emailSources: Map<String, String> = emptyMap(),
     val pagesChecked: List<String> = emptyList(),
     val errorMessage: String? = null,
     val durationMs: Long = 0L,
@@ -49,7 +50,8 @@ data class NormalizedTarget(
 
 data class RobotsPolicy(
     val disallowPaths: List<String> = emptyList(),
-    val allowPaths: List<String> = emptyList()
+    val allowPaths: List<String> = emptyList(),
+    val sitemapUrls: List<String> = emptyList()
 ) {
     fun isAllowed(path: String): Boolean {
         val cleanPath = if (path.startsWith("/")) path else "/$path"
@@ -85,13 +87,101 @@ sealed interface FetchOutcome {
     data class NetworkError(val message: String) : FetchOutcome
 }
 
+data class ParsedDomainBatch(
+    val domains: List<String>,
+    val duplicateCount: Int
+)
+
+enum class EmailValidityLabel(val label: String) {
+    VALID_BUSINESS("Business"),
+    GMAIL_PERSONAL("Personal"),
+    ROLE_BASED("Role"),
+    SUSPICIOUS("Check")
+}
+
 object BulkEmailScraper {
-    const val MAX_BATCH_DOMAINS = 200
+    const val DEFAULT_CHUNK_SIZE = 50
+    const val MAX_PAGES_PER_DOMAIN = 25
+    private const val MAX_SITEMAPS_PER_DOMAIN = 3
+    private const val PER_DOMAIN_TIMEOUT_MS = 30_000L
     private const val MAX_RESPONSE_BYTES = 1_048_576 // 1 MB safety cap per page
     private const val MAX_REDIRECTS = 3
-    private const val USER_AGENT = "EmailScoutierContactFinder/2.0"
+    private const val USER_AGENT = "EmailScoutierContactFinder/2.1"
 
-    private val SECONDARY_CONTACT_PATHS = listOf("/contact", "/contact-us", "/about")
+    private val ROLE_LOCAL_PREFIXES = setOf(
+        "info", "support", "help", "sales", "contact", "hello", "hi", "admin",
+        "team", "orders", "billing", "service", "customerservice", "privacy",
+        "legal", "press", "media", "wholesale", "hr", "careers", "office", "noreply", "no-reply"
+    )
+
+    private val PERSONAL_MAIL_DOMAINS = setOf(
+        "gmail.com", "googlemail.com", "yahoo.com", "outlook.com", "hotmail.com",
+        "live.com", "icloud.com", "me.com", "aol.com", "proton.me", "protonmail.com"
+    )
+
+    fun classifyEmail(email: String): EmailValidityLabel {
+        val clean = email.trim().lowercase(Locale.ROOT)
+        if (clean.isBlank() || !clean.contains('@')) return EmailValidityLabel.SUSPICIOUS
+        val local = clean.substringBefore('@')
+        val domain = clean.substringAfter('@')
+        if (local.startsWith("noreply") || local.startsWith("no-reply") || local.startsWith("donotreply") || local.length > 48 || !domain.contains('.')) {
+            return EmailValidityLabel.SUSPICIOUS
+        }
+        if (domain in PERSONAL_MAIL_DOMAINS) {
+            return EmailValidityLabel.GMAIL_PERSONAL
+        }
+        if (local in ROLE_LOCAL_PREFIXES) {
+            return EmailValidityLabel.ROLE_BASED
+        }
+        return EmailValidityLabel.VALID_BUSINESS
+    }
+
+    private val SECONDARY_CONTACT_PATHS = listOf(
+        "/contact",
+        "/contact-us",
+        "/pages/contact",
+        "/pages/contact-us",
+        "/policies/contact-information",
+        "/about",
+        "/about-us",
+        "/pages/about",
+        "/pages/about-us",
+        "/policies",
+        "/policies/privacy-policy",
+        "/policies/terms-of-service",
+        "/policies/refund-policy",
+        "/policies/shipping-policy",
+        "/support",
+        "/customer-service",
+        "/help",
+        "/faq",
+        "/faqs",
+        "/pages/faq",
+        "/shipping",
+        "/shipping-policy",
+        "/returns",
+        "/return-policy",
+        "/refund-policy",
+        "/privacy",
+        "/privacy-policy",
+        "/terms",
+        "/terms-of-service",
+        "/terms-and-conditions"
+    )
+
+    private val RELEVANT_PAGE_KEYWORDS = listOf(
+        "contact", "about", "policy", "policies", "shipping", "return", "refund",
+        "faq", "terms", "privacy", "legal", "imprint", "support", "help",
+        "customer-service", "get-in-touch", "our-story", "story", "team", "wholesale",
+        "press", "inquiry", "enquiry"
+    )
+
+    private val EXCLUDED_PATH_SEGMENTS = listOf(
+        "/login", "/signin", "/sign-in", "/logout", "/signout", "/sign-out",
+        "/account", "/my-account", "/cart", "/checkout", "/wp-admin", "/admin",
+        "/auth", "/oauth", "/register", "/signup", "/sign-up", "/password",
+        "/reset-password", "/paywall", "/members", "/billing", "/orders"
+    )
 
     private val EMAIL_REGEX = Pattern.compile(
         "[a-zA-Z0-9._%+\\-]{1,64}@[a-zA-Z0-9](?:[a-zA-Z0-9\\-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9\\-]{0,61}[a-zA-Z0-9])?)*\\.[a-zA-Z]{2,24}"
@@ -99,6 +189,31 @@ object BulkEmailScraper {
 
     private val MAILTO_REGEX = Pattern.compile(
         "mailto:([^\"'\\s<>?#]+)",
+        Pattern.CASE_INSENSITIVE
+    )
+
+    private val HREF_REGEX = Pattern.compile(
+        "<a\\b[^>]*\\bhref\\s*=\\s*[\"']([^\"'#][^\"']*)[\"'][^>]*>([\\s\\S]*?)</a>",
+        Pattern.CASE_INSENSITIVE
+    )
+
+    private val SITEMAP_LOC_REGEX = Pattern.compile(
+        "<loc>\\s*([^<\\s]+)\\s*</loc>",
+        Pattern.CASE_INSENSITIVE
+    )
+
+    private val JSON_LD_SCRIPT_REGEX = Regex(
+        "<script[^>]*type\\s*=\\s*[\"']application/ld\\+json[\"'][^>]*>([\\s\\S]*?)</script>",
+        setOf(RegexOption.IGNORE_CASE)
+    )
+
+    private val JSON_EMAIL_REGEX = Pattern.compile(
+        "\"email\"\\s*:\\s*\"([^\"]+)\"",
+        Pattern.CASE_INSENSITIVE
+    )
+
+    private val DATA_EMAIL_ATTR_REGEX = Pattern.compile(
+        "\\bdata-(?:email|mail|contact-email)\\s*=\\s*[\"']([^\"']+)[\"']",
         Pattern.CASE_INSENSITIVE
     )
 
@@ -138,22 +253,27 @@ object BulkEmailScraper {
         dnsResolver = { host -> InetAddress.getAllByName(host).toList() }
     )
 
-    fun parseInputLines(rawText: String): List<String> {
-        if (rawText.isBlank()) return emptyList()
-        val seen = LinkedHashSet<String>()
+    fun parseInputWithStats(rawText: String): ParsedDomainBatch {
+        if (rawText.isBlank()) return ParsedDomainBatch(emptyList(), 0)
+        val seenKeys = HashSet<String>()
+        val unique = ArrayList<String>()
+        var duplicates = 0
         rawText.split(Regex("[\\r\\n,;\\s]+"))
-            .map { it.trim().trimEnd('/') }
-            .filter { it.isNotBlank() }
-            .forEach { token ->
-                if (seen.size < MAX_BATCH_DOMAINS) {
+            .forEach { raw ->
+                val token = raw.trim().trimEnd('/')
+                if (token.isNotEmpty()) {
                     val key = token.lowercase(Locale.ROOT)
-                    if (seen.none { it.lowercase(Locale.ROOT) == key }) {
-                        seen.add(token)
+                    if (seenKeys.add(key)) {
+                        unique.add(token)
+                    } else {
+                        duplicates++
                     }
                 }
             }
-        return seen.toList()
+        return ParsedDomainBatch(domains = unique, duplicateCount = duplicates)
     }
+
+    fun parseInputLines(rawText: String): List<String> = parseInputWithStats(rawText).domains
 
     fun normalizeUrl(raw: String): Result<NormalizedTarget> {
         val trimmed = raw.trim()
@@ -249,6 +369,7 @@ object BulkEmailScraper {
     fun parseRobotsTxt(robotsBody: String): RobotsPolicy {
         val disallow = mutableListOf<String>()
         val allow = mutableListOf<String>()
+        val sitemaps = LinkedHashSet<String>()
         var appliesToUs = false
         var sawRuleInGroup = false
 
@@ -284,16 +405,27 @@ object BulkEmailScraper {
                     sawRuleInGroup = true
                     if (value.isNotEmpty()) allow.add(value)
                 }
+                "sitemap" -> {
+                    if (value.startsWith("http://", ignoreCase = true) ||
+                        value.startsWith("https://", ignoreCase = true)
+                    ) {
+                        sitemaps.add(value)
+                    }
+                }
             }
         }
-        return RobotsPolicy(disallowPaths = disallow, allowPaths = allow)
+        return RobotsPolicy(
+            disallowPaths = disallow,
+            allowPaths = allow,
+            sitemapUrls = sitemaps.toList()
+        )
     }
 
     fun extractEmails(html: String, preferredDomain: String = ""): List<String> {
         if (html.isBlank()) return emptyList()
         val found = LinkedHashSet<String>()
 
-        // 1. Parse mailto: links before stripping tags
+        // 1. Parse mailto: links (including comma/semicolon-separated addresses) before stripping tags
         val mailtoMatcher = MAILTO_REGEX.matcher(html)
         while (mailtoMatcher.find()) {
             val raw = mailtoMatcher.group(1).orEmpty()
@@ -302,10 +434,31 @@ object BulkEmailScraper {
             } catch (_: Exception) {
                 raw
             }
-            normalizeAndFilterEmail(decoded)?.let { found.add(it) }
+            decoded.split(',', ';').forEach { part ->
+                normalizeAndFilterEmail(part)?.let { found.add(it) }
+            }
         }
 
-        // 2. Strip script/style blocks and tags, decode common HTML entities, and scan text
+        // 2. Parse structured data JSON-LD "email" fields (common on Shopify/WooCommerce stores)
+        JSON_LD_SCRIPT_REGEX.findAll(html).forEach { block ->
+            val jsonMatcher = JSON_EMAIL_REGEX.matcher(block.groupValues[1])
+            while (jsonMatcher.find()) {
+                val raw = jsonMatcher.group(1).orEmpty()
+                    .replace("\\u0040", "@", ignoreCase = true)
+                    .replace("\\u002e", ".", ignoreCase = true)
+                    .removePrefix("mailto:")
+                normalizeAndFilterEmail(raw)?.let { found.add(it) }
+            }
+        }
+
+        // 3. Parse data-email / data-mail / data-contact-email HTML attributes
+        val dataEmailMatcher = DATA_EMAIL_ATTR_REGEX.matcher(html)
+        while (dataEmailMatcher.find()) {
+            val raw = dataEmailMatcher.group(1).orEmpty().removePrefix("mailto:")
+            normalizeAndFilterEmail(raw)?.let { found.add(it) }
+        }
+
+        // 4. Strip script/style/noscript blocks and HTML tags (keeping header, footer, body, nav text)
         val stripped = html
             .replace(SCRIPT_STYLE_REGEX, " ")
             .replace(HTML_TAG_REGEX, " ")
@@ -316,6 +469,8 @@ object BulkEmailScraper {
             .replace("&#x2e;", ".", ignoreCase = true)
             .replace("&period;", ".", ignoreCase = true)
             .replace("&nbsp;", " ", ignoreCase = true)
+            .replace("\\u0040", "@", ignoreCase = true)
+            .replace("\\u002e", ".", ignoreCase = true)
 
         val matcher = EMAIL_REGEX.matcher(stripped)
         while (matcher.find()) {
@@ -333,6 +488,120 @@ object BulkEmailScraper {
                 }.thenBy { it }
             )
         }
+    }
+
+    fun extractRelevantLinks(html: String, baseUrl: String, targetHost: String): List<String> {
+        if (html.isBlank()) return emptyList()
+        val baseUri = try {
+            URI(baseUrl)
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        val cleanTargetHost = targetHost.trim().lowercase(Locale.ROOT).removePrefix("www.")
+        val discovered = LinkedHashSet<String>()
+        val matcher = HREF_REGEX.matcher(html)
+        while (matcher.find()) {
+            val rawHref = matcher.group(1).orEmpty().trim()
+            if (rawHref.isBlank() ||
+                rawHref.startsWith("mailto:", ignoreCase = true) ||
+                rawHref.startsWith("tel:", ignoreCase = true) ||
+                rawHref.startsWith("javascript:", ignoreCase = true) ||
+                rawHref.startsWith("data:", ignoreCase = true)
+            ) {
+                continue
+            }
+            val resolvedUrl = resolveSameDomainPage(baseUri, rawHref, cleanTargetHost) ?: continue
+            val anchorText = matcher.group(2).orEmpty()
+                .replace(HTML_TAG_REGEX, " ")
+                .lowercase(Locale.ROOT)
+            val pathLower = try {
+                URI(resolvedUrl).rawPath.orEmpty().lowercase(Locale.ROOT)
+            } catch (_: Exception) {
+                ""
+            }
+            if (isRelevantStorePath(pathLower) || RELEVANT_PAGE_KEYWORDS.any { anchorText.contains(it) }) {
+                discovered.add(resolvedUrl)
+            }
+        }
+        return discovered.toList()
+    }
+
+    fun extractSitemapUrls(xmlBody: String, targetHost: String): Pair<List<String>, List<String>> {
+        if (xmlBody.isBlank()) return emptyList<String>() to emptyList()
+        val cleanTargetHost = targetHost.trim().lowercase(Locale.ROOT).removePrefix("www.")
+        val childSitemaps = LinkedHashSet<String>()
+        val pageUrls = LinkedHashSet<String>()
+        val matcher = SITEMAP_LOC_REGEX.matcher(xmlBody)
+        while (matcher.find()) {
+            val rawLoc = matcher.group(1).orEmpty().trim()
+            val normalized = normalizeUrl(rawLoc).getOrNull() ?: continue
+            val locHost = normalized.host.removePrefix("www.")
+            if (locHost != cleanTargetHost) continue
+            val pathLower = normalized.path.lowercase(Locale.ROOT)
+            if (isExcludedPath(pathLower)) continue
+            if (pathLower.endsWith(".xml") || pathLower.contains("sitemap")) {
+                if (pathLower.contains("product") || pathLower.contains("image") || pathLower.contains("video")) {
+                    continue
+                }
+                childSitemaps.add(normalized.url)
+            } else if (!hasBlockedExtension(pathLower) && isRelevantStorePath(pathLower)) {
+                pageUrls.add(normalized.url.substringBefore('#'))
+            }
+        }
+        return pageUrls.toList() to childSitemaps.toList()
+    }
+
+    fun formatSourcePage(sourceUrl: String, domain: String): String {
+        if (sourceUrl.isBlank()) return ""
+        return try {
+            val uri = URI(sourceUrl)
+            val path = uri.rawPath.orEmpty().ifBlank { "/" }
+            val host = uri.host?.lowercase(Locale.ROOT).orEmpty().removePrefix("www.")
+            val cleanDomain = domain.lowercase(Locale.ROOT).removePrefix("www.")
+            if (host.isNotBlank() && cleanDomain.isNotBlank() && host != cleanDomain) {
+                "$host$path"
+            } else {
+                if (path == "/") "/ (home)" else path
+            }
+        } catch (_: Exception) {
+            sourceUrl
+        }
+    }
+
+    private fun resolveSameDomainPage(baseUri: URI, rawHref: String, cleanTargetHost: String): String? {
+        val resolved = try {
+            baseUri.resolve(rawHref.replace("&amp;", "&"))
+        } catch (_: Exception) {
+            return null
+        }
+        val scheme = resolved.scheme?.lowercase(Locale.ROOT).orEmpty()
+        if (scheme != "http" && scheme != "https") return null
+        val host = resolved.host?.lowercase(Locale.ROOT)?.removePrefix("www.").orEmpty()
+        if (host != cleanTargetHost) return null
+        val rawPath = resolved.rawPath.orEmpty().ifBlank { "/" }
+        val pathLower = rawPath.lowercase(Locale.ROOT)
+        if (isExcludedPath(pathLower) || hasBlockedExtension(pathLower)) return null
+        val normalizedPath = if (rawPath.length > 1) rawPath.trimEnd('/') else rawPath
+        return try {
+            URI(scheme, null, resolved.host, resolved.port, normalizedPath, null, null).toString()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun isRelevantStorePath(pathLower: String): Boolean {
+        return RELEVANT_PAGE_KEYWORDS.any { pathLower.contains(it) }
+    }
+
+    private fun isExcludedPath(pathLower: String): Boolean {
+        return EXCLUDED_PATH_SEGMENTS.any { seg ->
+            pathLower == seg || pathLower.startsWith("$seg/") || pathLower.contains("$seg?")
+        }
+    }
+
+    private fun hasBlockedExtension(pathLower: String): Boolean {
+        val ext = pathLower.substringAfterLast('.', "")
+        return ext.isNotEmpty() && ext.length <= 5 && ext in BLOCKED_EXTENSIONS
     }
 
     private fun normalizeAndFilterEmail(raw: String): String? {
@@ -358,6 +627,7 @@ object BulkEmailScraper {
         fetcher: HttpFetcher = defaultFetcher
     ): DomainScrapeRow {
         val startMs = System.currentTimeMillis()
+        val deadlineMs = startMs + PER_DOMAIN_TIMEOUT_MS
         val normalizedRes = normalizeUrl(row.input)
         if (normalizedRes.isFailure) {
             return row.copy(
@@ -368,8 +638,9 @@ object BulkEmailScraper {
         }
         val target = normalizedRes.getOrThrow()
         val origin = buildOrigin(target.scheme, target.host, target.port)
+        val cleanTargetHost = target.host.removePrefix("www.")
 
-        // Check robots.txt politely before fetching HTML pages
+        // 1. Check robots.txt politely before fetching HTML pages or sitemaps
         val robotsPolicy = when (val robotsOutcome = fetcher.fetchText("$origin/robots.txt")) {
             is FetchOutcome.Ok -> parseRobotsTxt(robotsOutcome.body)
             is FetchOutcome.Blocked -> {
@@ -384,43 +655,105 @@ object BulkEmailScraper {
             else -> RobotsPolicy()
         }
 
-        val urlsToVisit = LinkedHashSet<String>()
-        if (robotsPolicy.isAllowed(target.path)) {
-            urlsToVisit.add(target.url)
-        }
-        if (checkContactPages) {
-            SECONDARY_CONTACT_PATHS.forEach { path ->
-                if (robotsPolicy.isAllowed(path)) {
-                    urlsToVisit.add("$origin$path")
-                }
+        val queue = ArrayDeque<String>()
+        val queuedOrVisited = LinkedHashSet<String>()
+
+        fun enqueueIfAllowed(url: String) {
+            val norm = normalizeUrl(url).getOrNull() ?: return
+            if (norm.host.removePrefix("www.") != cleanTargetHost) return
+            val pathLower = norm.path.lowercase(Locale.ROOT)
+            if (isExcludedPath(pathLower) || hasBlockedExtension(pathLower)) return
+            if (!robotsPolicy.isAllowed(norm.path)) return
+            val canonicalKey = "${norm.scheme}://$cleanTargetHost${norm.path.trimEnd('/').ifBlank { "/" }}"
+            if (queuedOrVisited.add(canonicalKey)) {
+                queue.addLast(norm.url)
             }
         }
 
-        if (urlsToVisit.isEmpty()) {
-            return row.copy(
-                normalizedUrl = target.url,
-                domain = target.host,
-                status = DomainScrapeStatus.BLOCKED_ROBOTS,
-                errorMessage = "Disallowed by robots.txt",
-                durationMs = System.currentTimeMillis() - startMs
-            )
+        // Prioritize the target/homepage URL first
+        enqueueIfAllowed(target.url)
+        if (target.path != "/" && checkContactPages) {
+            enqueueIfAllowed("$origin/")
         }
 
-        val foundEmails = LinkedHashSet<String>()
+        val emailSources = LinkedHashMap<String, String>()
         val pagesChecked = mutableListOf<String>()
         var lastError: String? = null
         var anyPageSucceeded = false
+        var sitemapDiscoveryDone = !checkContactPages
+        var commonPathsEnqueued = !checkContactPages
+        var blockReason: String? = null
 
-        for (pageUrl in urlsToVisit) {
+        // Crawl loop with strict per-domain page cap and timeout
+        while (pagesChecked.size < MAX_PAGES_PER_DOMAIN && System.currentTimeMillis() < deadlineMs) {
+            // Once homepage is attempted, expand with sitemap.xml and common store paths
+            if (pagesChecked.size >= 1 && !commonPathsEnqueued) {
+                commonPathsEnqueued = true
+                SECONDARY_CONTACT_PATHS.forEach { path ->
+                    enqueueIfAllowed("$origin$path")
+                }
+            }
+            if (pagesChecked.size >= 1 && !sitemapDiscoveryDone && System.currentTimeMillis() < deadlineMs) {
+                sitemapDiscoveryDone = true
+                val sitemapsToFetch = ArrayDeque<String>()
+                val seenSitemaps = LinkedHashSet<String>()
+                (robotsPolicy.sitemapUrls + listOf("$origin/sitemap.xml")).forEach { sm ->
+                    val smNorm = normalizeUrl(sm).getOrNull() ?: return@forEach
+                    if (smNorm.host.removePrefix("www.") == cleanTargetHost &&
+                        robotsPolicy.isAllowed(smNorm.path) &&
+                        seenSitemaps.add(smNorm.url)
+                    ) {
+                        sitemapsToFetch.addLast(smNorm.url)
+                    }
+                }
+                var fetchedSitemaps = 0
+                while (sitemapsToFetch.isNotEmpty() &&
+                    fetchedSitemaps < MAX_SITEMAPS_PER_DOMAIN &&
+                    System.currentTimeMillis() < deadlineMs
+                ) {
+                    val smUrl = sitemapsToFetch.removeFirst()
+                    fetchedSitemaps++
+                    when (val smRes = fetcher.fetchText(smUrl)) {
+                        is FetchOutcome.Ok -> {
+                            val (smPages, nestedSitemaps) = extractSitemapUrls(smRes.body, target.host)
+                            smPages.forEach { enqueueIfAllowed(it) }
+                            nestedSitemaps.forEach { nested ->
+                                val nestedNorm = normalizeUrl(nested).getOrNull() ?: return@forEach
+                                if (robotsPolicy.isAllowed(nestedNorm.path) && seenSitemaps.add(nestedNorm.url)) {
+                                    sitemapsToFetch.addLast(nestedNorm.url)
+                                }
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+            }
+
+            if (queue.isEmpty()) break
+            val pageUrl = queue.removeFirst()
+
             when (val res = fetcher.fetchText(pageUrl)) {
                 is FetchOutcome.Ok -> {
                     anyPageSucceeded = true
-                    pagesChecked.add(pageUrl)
-                    foundEmails.addAll(extractEmails(res.body, preferredDomain = target.host))
+                    val recordedUrl = res.finalUrl.ifBlank { pageUrl }
+                    pagesChecked.add(recordedUrl)
+                    val pageEmails = extractEmails(res.body, preferredDomain = target.host)
+                    pageEmails.forEach { email ->
+                        emailSources.putIfAbsent(email, recordedUrl)
+                    }
+                    // Discover relevant internal links from header, nav, footer, and page body
+                    if (checkContactPages && pagesChecked.size < MAX_PAGES_PER_DOMAIN) {
+                        extractRelevantLinks(res.body, recordedUrl, target.host).forEach { link ->
+                            enqueueIfAllowed(link)
+                        }
+                    }
                 }
                 is FetchOutcome.Blocked -> {
                     lastError = res.reason
-                    if (pageUrl == target.url) break
+                    if (pageUrl == target.url) {
+                        blockReason = res.reason
+                        break
+                    }
                 }
                 is FetchOutcome.HttpError -> {
                     if (pageUrl == target.url) {
@@ -435,13 +768,26 @@ object BulkEmailScraper {
             }
         }
 
-        val orderedEmails = foundEmails.sortedWith(
+        if (queuedOrVisited.isEmpty() && blockReason == null && !anyPageSucceeded) {
+            return row.copy(
+                normalizedUrl = target.url,
+                domain = target.host,
+                status = DomainScrapeStatus.BLOCKED_ROBOTS,
+                errorMessage = "Disallowed by robots.txt",
+                durationMs = System.currentTimeMillis() - startMs
+            )
+        }
+
+        val orderedEmails = emailSources.keys.sortedWith(
             compareByDescending<String> {
-                val baseDomain = target.host.removePrefix("www.")
                 val emailDomain = it.substringAfter('@')
-                emailDomain == baseDomain || emailDomain.endsWith(".$baseDomain")
+                emailDomain == cleanTargetHost || emailDomain.endsWith(".$cleanTargetHost")
             }.thenBy { it }
         )
+        val orderedSources = linkedMapOf<String, String>()
+        orderedEmails.forEach { email ->
+            emailSources[email]?.let { orderedSources[email] = it }
+        }
 
         val status = when {
             orderedEmails.isNotEmpty() -> DomainScrapeStatus.FOUND
@@ -454,6 +800,7 @@ object BulkEmailScraper {
             domain = target.host,
             status = status,
             emails = orderedEmails,
+            emailSources = orderedSources,
             pagesChecked = pagesChecked,
             errorMessage = if (status == DomainScrapeStatus.ERROR) (lastError ?: "Unable to fetch page") else null,
             durationMs = System.currentTimeMillis() - startMs,
@@ -463,12 +810,18 @@ object BulkEmailScraper {
 
     fun buildCsvExport(rows: List<DomainScrapeRow>): String {
         val sb = StringBuilder()
-        sb.appendLine("Domain,Input URL,Status,Emails Found,Pages Checked,Error")
+        sb.appendLine("Domain,Input URL,Status,Emails Found,Email Sources,Pages Checked,Error")
         rows.forEach { row ->
-            sb.append(csvCell(row.domain.ifBlank { row.input })).append(',')
+            val domainLabel = row.domain.ifBlank { row.input }
+            val sourcesJoined = row.emails.joinToString("; ") { email ->
+                val src = row.emailSources[email]?.let { formatSourcePage(it, domainLabel) }.orEmpty()
+                if (src.isNotBlank()) "$email ($src)" else email
+            }
+            sb.append(csvCell(domainLabel)).append(',')
             sb.append(csvCell(row.normalizedUrl.ifBlank { row.input })).append(',')
             sb.append(csvCell(row.status.label)).append(',')
             sb.append(csvCell(row.emails.joinToString("; "))).append(',')
+            sb.append(csvCell(sourcesJoined)).append(',')
             sb.append(csvCell(row.pagesChecked.size.toString())).append(',')
             sb.appendLine(csvCell(row.errorMessage.orEmpty()))
         }
@@ -508,7 +861,7 @@ object BulkEmailScraper {
                 val request = Request.Builder()
                     .url(target.url)
                     .header("User-Agent", USER_AGENT)
-                    .header("Accept", "text/html,application/xhtml+xml,text/plain;q=0.8")
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml,text/xml,text/plain;q=0.8")
                     .get()
                     .build()
 
@@ -533,7 +886,9 @@ object BulkEmailScraper {
                         val isTextLike = contentType.isBlank() ||
                             contentType.contains("text/html") ||
                             contentType.contains("text/plain") ||
-                            contentType.contains("application/xhtml")
+                            contentType.contains("application/xhtml") ||
+                            contentType.contains("application/xml") ||
+                            contentType.contains("text/xml")
                         if (!isTextLike) {
                             return@withContext FetchOutcome.HttpError(415, "Non-HTML content skipped ($contentType)")
                         }

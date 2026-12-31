@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PersonAddAlt1
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
@@ -52,8 +53,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -97,13 +101,15 @@ fun BulkScraperScreen(
     onInputChange: (String) -> Unit,
     onToggleContactPages: (Boolean) -> Unit,
     onStartScan: () -> Unit,
+    onPauseScan: () -> Unit,
+    onResumeScan: () -> Unit,
     onStopScan: () -> Unit,
     onRetryRow: (String) -> Unit,
     onRemoveRow: (String) -> Unit,
     onClearResults: () -> Unit,
     onToggleEmailSelection: (String, String) -> Unit,
     onSelectAllEmails: () -> Unit,
-    onImportSelected: (String, String) -> Unit,
+    onImportSelected: (String, String, List<String>) -> Unit,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -114,9 +120,16 @@ fun BulkScraperScreen(
     var activeFilter by remember { mutableStateOf(ScraperFilter.ALL) }
     var showImportDialog by remember { mutableStateOf(false) }
 
-    val parsedCount = remember(state.rawInput) {
-        BulkEmailScraper.parseInputLines(state.rawInput).size
+    val parsedBatch by produceState(
+        initialValue = BulkEmailScraper.parseInputWithStats(""),
+        key1 = state.rawInput
+    ) {
+        value = withContext(Dispatchers.Default) {
+            BulkEmailScraper.parseInputWithStats(state.rawInput)
+        }
     }
+    val parsedCount = parsedBatch.domains.size
+    val parsedDuplicates = parsedBatch.duplicateCount
 
     val filteredRows = remember(state.rows, activeFilter) {
         when (activeFilter) {
@@ -154,7 +167,7 @@ fun BulkScraperScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "Respects robots.txt, blocks internal/private IPs, and scans public HTML only. Only import or email contacts where you have lawful permission and honor opt-outs.",
+                    text = "Respects robots.txt, blocks internal/private IPs, skips login/paywall pages, and scans public HTML/XML only. Only import or email contacts where you have lawful permission and honor opt-outs.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.padding(12.dp)
@@ -174,7 +187,8 @@ fun BulkScraperScreen(
                         label = { Text("Domains or URLs (one per line)") },
                         placeholder = { Text("example.org\nhttps://company.io/contact\nstartup.dev") },
                         supportingText = {
-                            Text("$parsedCount / ${BulkEmailScraper.MAX_BATCH_DOMAINS} unique domain(s) detected")
+                            val dupSuffix = if (parsedDuplicates > 0) " · $parsedDuplicates duplicate(s) removed" else ""
+                            Text("$parsedCount unique domain(s) ready$dupSuffix · Unlimited, processed in chunks of ${state.chunkSize}")
                         },
                         minLines = 4,
                         maxLines = 8,
@@ -191,12 +205,12 @@ fun BulkScraperScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Check /contact & /about pages",
+                                text = "Deep crawl all public store pages",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Follows public same-domain contact paths if allowed",
+                                text = "Scans homepage, header/footer links, contact, about, FAQ, shipping/returns, terms, privacy, /policies/*, and sitemap.xml (includes Gmail)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -218,34 +232,69 @@ fun BulkScraperScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        if (state.isRunning) {
-                            FilledTonalButton(
-                                onClick = onStopScan,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("scraper_stop_button")
-                            ) {
-                                Icon(Icons.Outlined.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Stop (${state.completedCount}/${state.totalCount})")
+                        when {
+                            state.isRunning -> {
+                                FilledTonalButton(
+                                    onClick = onPauseScan,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("scraper_pause_button")
+                                ) {
+                                    Icon(Icons.Outlined.Pause, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Pause")
+                                }
+                                OutlinedButton(
+                                    onClick = onStopScan,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("scraper_stop_button")
+                                ) {
+                                    Icon(Icons.Outlined.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Cancel")
+                                }
                             }
-                        } else {
-                            Button(
-                                onClick = onStartScan,
-                                enabled = parsedCount > 0,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("scraper_start_button")
-                            ) {
-                                Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Start Scan")
+                            state.isPaused && state.pendingCount > 0 -> {
+                                Button(
+                                    onClick = onResumeScan,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("scraper_resume_button")
+                                ) {
+                                    Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Resume (${state.pendingCount})")
+                                }
+                                OutlinedButton(
+                                    onClick = onStopScan,
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("scraper_stop_button")
+                                ) {
+                                    Text("Cancel")
+                                }
+                            }
+                            else -> {
+                                Button(
+                                    onClick = onStartScan,
+                                    enabled = parsedCount > 0,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("scraper_start_button")
+                                ) {
+                                    Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Start Scan")
+                                }
                             }
                         }
 
-                        if (state.rows.isNotEmpty() || state.rawInput.isNotBlank()) {
+                        if (!state.isRunning && (state.rows.isNotEmpty() || state.rawInput.isNotBlank())) {
                             OutlinedButton(
                                 onClick = {
                                     if (state.rows.isNotEmpty()) {
@@ -277,12 +326,28 @@ fun BulkScraperScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            ScraperSummaryStat("Scanned", "${state.completedCount}/${state.totalCount}")
-                            ScraperSummaryStat("Found", "${state.withEmailsCount}")
-                            ScraperSummaryStat("Emails", "${state.uniqueEmailCount}")
+                            ScraperSummaryStat("Total", "${state.totalCount}")
+                            ScraperSummaryStat("Processed", "${state.completedCount}")
+                            ScraperSummaryStat("Found", "${state.uniqueEmailCount}")
                             ScraperSummaryStat("Issues", "${state.errorOrBlockedCount}")
                         }
-                        if (state.isRunning) {
+                        if (state.totalChunks > 0 || state.duplicatesRemoved > 0) {
+                            Text(
+                                text = buildString {
+                                    if (state.totalChunks > 0) {
+                                        val label = if (state.isPaused) "Paused at chunk" else "Chunk"
+                                        append("$label ${state.currentChunk}/${state.totalChunks} (${state.chunkSize}/chunk)")
+                                    }
+                                    if (state.duplicatesRemoved > 0) {
+                                        if (isNotEmpty()) append(" · ")
+                                        append("${state.duplicatesRemoved} dupes skipped")
+                                    }
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (state.isRunning || state.isPaused) {
                             LinearProgressIndicator(
                                 progress = { progressFraction },
                                 modifier = Modifier
@@ -421,8 +486,8 @@ fun BulkScraperScreen(
             selectedCount = state.selectedEmailCount,
             contactLists = contactLists,
             onDismiss = { showImportDialog = false },
-            onConfirm = { listId, listName ->
-                onImportSelected(listId, listName)
+            onConfirm = { listId, listName, tags ->
+                onImportSelected(listId, listName, tags)
                 showImportDialog = false
             }
         )
@@ -493,31 +558,58 @@ private fun DomainScrapeRowCard(
             }
 
             if (row.emails.isNotEmpty()) {
+                val domainLabel = row.domain.ifBlank { row.input }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     row.emails.forEach { email ->
                         val selected = email in row.selectedEmails
-                        FilterChip(
-                            selected = selected,
-                            onClick = { onToggleEmail(email) },
-                            leadingIcon = if (selected) {
-                                {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Check,
-                                        contentDescription = "Selected",
-                                        modifier = Modifier.size(16.dp)
+                        val sourceLabel = row.emailSources[email]
+                            ?.let { BulkEmailScraper.formatSourcePage(it, domainLabel) }
+                            .orEmpty()
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onToggleEmail(email) },
+                                leadingIcon = if (selected) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Check,
+                                            contentDescription = "Selected",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                } else null,
+                                label = {
+                                    Text(
+                                        text = email,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily)
                                     )
                                 }
-                            } else null,
-                            label = {
-                                Text(
-                                    text = email,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily)
-                                )
+                            )
+                            val validity = BulkEmailScraper.classifyEmail(email)
+                            val metaLabel = buildString {
+                                append(validity.label)
+                                if (sourceLabel.isNotBlank()) {
+                                    append(" · from $sourceLabel")
+                                }
                             }
-                        )
+                            Text(
+                                text = metaLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = when (validity) {
+                                    com.example.scraper.EmailValidityLabel.SUSPICIOUS -> MaterialTheme.colorScheme.error
+                                    com.example.scraper.EmailValidityLabel.GMAIL_PERSONAL -> MaterialTheme.colorScheme.tertiary
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(start = 6.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -620,11 +712,12 @@ private fun ImportScrapedEmailsDialog(
     selectedCount: Int,
     contactLists: List<ContactList>,
     onDismiss: () -> Unit,
-    onConfirm: (String, String) -> Unit
+    onConfirm: (String, String, List<String>) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
     var selectedListId by remember { mutableStateOf("") }
     var selectedListName by remember { mutableStateOf("Unassigned") }
+    var tagsInput by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -675,11 +768,24 @@ private fun ImportScrapedEmailsDialog(
                         }
                     }
                 }
+                OutlinedTextField(
+                    value = tagsInput,
+                    onValueChange = { tagsInput = it },
+                    label = { Text("Optional Tags (comma-separated)") },
+                    placeholder = { Text("e.g., shopify, q1-leads") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("scraper_import_tags_input")
+                )
             }
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(selectedListId, selectedListName) },
+                onClick = {
+                    val tags = tagsInput.split(",").map { it.trim() }.filter { it.isNotBlank() }
+                    onConfirm(selectedListId, selectedListName, tags)
+                },
                 modifier = Modifier.testTag("scraper_import_confirm_button")
             ) {
                 Text("Import Contacts")
