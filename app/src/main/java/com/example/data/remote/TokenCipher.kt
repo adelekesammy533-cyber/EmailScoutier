@@ -88,19 +88,23 @@ object TokenCipher {
 
     fun encrypt(plaintext: String): String {
         if (plaintext.isBlank()) return ""
-        val key = getOrCreateKey()
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        if (isAndroidKeyStoreAvailable()) {
-            cipher.init(Cipher.ENCRYPT_MODE, key)
-        } else {
-            val iv = ByteArray(GCM_IV_BYTES).also { SecureRandom().nextBytes(it) }
-            cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+        return try {
+            val key = getOrCreateKey()
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            if (isAndroidKeyStoreKey(key)) {
+                cipher.init(Cipher.ENCRYPT_MODE, key)
+            } else {
+                val iv = ByteArray(GCM_IV_BYTES).also { SecureRandom().nextBytes(it) }
+                cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            }
+            val iv = cipher.iv
+            val ciphertext = cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8))
+            val ivB64 = Base64Compat.encodeStandard(iv)
+            val cipherB64 = Base64Compat.encodeStandard(ciphertext)
+            "$PREFIX$ivB64:$cipherB64"
+        } catch (_: Throwable) {
+            ""
         }
-        val iv = cipher.iv
-        val ciphertext = cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8))
-        val ivB64 = Base64Compat.encodeStandard(iv)
-        val cipherB64 = Base64Compat.encodeStandard(ciphertext)
-        return "$PREFIX$ivB64:$cipherB64"
     }
 
     fun decrypt(encrypted: String): String {
@@ -115,7 +119,7 @@ object TokenCipher {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
             String(cipher.doFinal(cipherBytes), StandardCharsets.UTF_8)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             ""
         }
     }
@@ -124,29 +128,36 @@ object TokenCipher {
         return try {
             KeyStore.getInstance(ANDROID_KEYSTORE)
             true
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             false
         }
     }
 
+    private fun isAndroidKeyStoreKey(key: SecretKey): Boolean =
+        key !is SecretKeySpec && isAndroidKeyStoreAvailable()
+
     @Synchronized
     private fun getOrCreateKey(): SecretKey {
         if (isAndroidKeyStoreAvailable()) {
-            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-            val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
-            if (existing != null) return existing
+            try {
+                val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+                val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+                if (existing != null) return existing
 
-            val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-            val spec = KeyGenParameterSpec.Builder(
-                KEY_ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-            )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .build()
-            keyGen.init(spec)
-            return keyGen.generateKey()
+                val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+                val spec = KeyGenParameterSpec.Builder(
+                    KEY_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build()
+                keyGen.init(spec)
+                return keyGen.generateKey()
+            } catch (_: Throwable) {
+                // Fall back to in-process AES key if AndroidKeyStore is broken on device
+            }
         }
 
         return jvmFallbackKey ?: synchronized(this) {

@@ -368,10 +368,11 @@ fun EmailVerificationScreen(
     userEmail: String,
     isModal: Boolean = false,
     onEmailVerified: () -> Unit,
+    onContinueForNow: (() -> Unit)? = null,
     onSignOutOrClose: () -> Unit
 ) {
     if (!isModal) {
-        BackHandler(enabled = true) { /* blocked until verified or signed out */ }
+        BackHandler(enabled = true) { /* blocked until verified, continued later, or signed out */ }
     }
     val scope = rememberCoroutineScope()
 
@@ -383,11 +384,37 @@ fun EmailVerificationScreen(
     var showCodeField by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var hasAttemptedOrFailed by remember { mutableStateOf(false) }
+    var isExternalFailure by remember { mutableStateOf(false) }
 
     LaunchedEffect(cooldownSeconds) {
         if (cooldownSeconds > 0) {
             delay(1000L)
             cooldownSeconds--
+        }
+    }
+
+    LaunchedEffect(isChecking) {
+        if (isChecking) {
+            delay(22_000L)
+            if (isChecking) {
+                isChecking = false
+                hasAttemptedOrFailed = true
+                isExternalFailure = true
+                errorMessage = "Checking email status timed out. You can retry or continue for now and finish later in Settings."
+            }
+        }
+    }
+
+    LaunchedEffect(isSending) {
+        if (isSending) {
+            delay(22_000L)
+            if (isSending) {
+                isSending = false
+                hasAttemptedOrFailed = true
+                isExternalFailure = true
+                errorMessage = "Sending verification email timed out. You can retry or continue for now."
+            }
         }
     }
 
@@ -510,12 +537,19 @@ fun EmailVerificationScreen(
                 errorMessage = null
                 statusMessage = null
                 isChecking = true
+                hasAttemptedOrFailed = true
                 reloadAndCheckEmailVerified(
                     onResult = { verified, err ->
                         isChecking = false
                         when {
                             verified -> onEmailVerified()
-                            !err.isNullOrBlank() -> errorMessage = err
+                            !err.isNullOrBlank() -> {
+                                isExternalFailure = com.example.util.AppErrorMapper.isExternalVerificationFailure(rawMessage = err)
+                                errorMessage = com.example.util.AppErrorMapper.sanitizeUserMessage(
+                                    err,
+                                    "Could not verify email right now. Retry or continue for now."
+                                )
+                            }
                             else -> errorMessage = "Your email is not verified yet. Open the link we sent to ${userEmail.ifBlank { "your inbox" }} and try again."
                         }
                     },
@@ -535,6 +569,7 @@ fun EmailVerificationScreen(
                 errorMessage = null
                 statusMessage = null
                 isSending = true
+                hasAttemptedOrFailed = true
                 sendEmailVerificationLink(
                     onSuccess = { msg ->
                         isSending = false
@@ -547,7 +582,11 @@ fun EmailVerificationScreen(
                     },
                     onError = { msg ->
                         isSending = false
-                        errorMessage = msg
+                        isExternalFailure = com.example.util.AppErrorMapper.isExternalVerificationFailure(rawMessage = msg)
+                        errorMessage = com.example.util.AppErrorMapper.sanitizeUserMessage(
+                            msg,
+                            "Could not send verification email right now. Retry or continue for now."
+                        )
                     },
                     scope = scope
                 )
@@ -565,6 +604,39 @@ fun EmailVerificationScreen(
                     else "Resend verification email",
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
                 )
+            }
+        }
+
+        if (!isModal && onContinueForNow != null && (hasAttemptedOrFailed || isExternalFailure || !errorMessage.isNullOrBlank())) {
+            val isDark = LocalIsDarkTheme.current
+            val amberBg = if (isDark) AmberContainerDark else AmberContainerLight
+            val amberFg = if (isDark) AmberOnContainerDark else AmberOnContainerLight
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = amberBg,
+                border = BorderStroke(1.dp, amberFg.copy(alpha = 0.25f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Email still waiting or service unavailable? You can enter the workspace now and finish verifying anytime in Settings.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = amberFg
+                    )
+                    OnboardingSecondaryButton(
+                        onClick = onContinueForNow,
+                        enabled = !busy,
+                        modifier = Modifier.testTag("email_verify_continue_later_btn")
+                    ) {
+                        Text(
+                            text = "Continue for now (Verify later in Settings)",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                    }
+                }
             }
         }
 
@@ -602,6 +674,7 @@ fun EmailVerificationScreen(
                         errorMessage = null
                         statusMessage = null
                         isApplyingCode = true
+                        hasAttemptedOrFailed = true
                         applyEmailVerificationCode(
                             rawCodeOrLink = actionCodeInput,
                             onVerified = {
@@ -611,7 +684,10 @@ fun EmailVerificationScreen(
                             },
                             onError = { err ->
                                 isApplyingCode = false
-                                errorMessage = err
+                                errorMessage = com.example.util.AppErrorMapper.sanitizeUserMessage(
+                                    err,
+                                    "Could not verify that code. Check the link and retry."
+                                )
                             },
                             scope = scope
                         )
@@ -647,10 +723,11 @@ fun PhoneVerificationScreen(
     isModal: Boolean = false,
     onPhoneVerified: (e164Phone: String) -> Unit,
     onPhoneNumberChanged: (e164Phone: String) -> Unit = {},
+    onContinueForNow: (() -> Unit)? = null,
     onSignOutOrClose: () -> Unit
 ) {
     if (!isModal) {
-        BackHandler(enabled = true) { /* blocked until verified or signed out */ }
+        BackHandler(enabled = true) { /* blocked until verified, continued later, or signed out */ }
     }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -673,12 +750,25 @@ fun PhoneVerificationScreen(
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isSetupError by remember { mutableStateOf(false) }
+    var hasAttemptedOrFailed by remember { mutableStateOf(false) }
     var phoneFieldError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(cooldownSeconds) {
         if (cooldownSeconds > 0) {
             delay(1000L)
             cooldownSeconds--
+        }
+    }
+
+    LaunchedEffect(isSendingSms) {
+        if (isSendingSms) {
+            delay(25_000L)
+            if (isSendingSms) {
+                isSendingSms = false
+                hasAttemptedOrFailed = true
+                isSetupError = true
+                errorMessage = "SMS verification timed out or couldn't complete device security checks. Retry or choose Continue for now to verify later in Settings."
+            }
         }
     }
 
@@ -698,6 +788,7 @@ fun PhoneVerificationScreen(
             activeE164 = e164
             onPhoneNumberChanged(e164)
             isSendingSms = true
+            hasAttemptedOrFailed = true
             startPhoneVerification(
                 context = context,
                 e164Phone = e164,
@@ -724,7 +815,10 @@ fun PhoneVerificationScreen(
                         onError = { msg, setupMissing ->
                             isVerifyingOtp = false
                             isSetupError = setupMissing
-                            errorMessage = msg
+                            errorMessage = com.example.util.AppErrorMapper.sanitizeUserMessage(
+                                msg,
+                                "Phone verification couldn't complete right now. Retry or continue for now."
+                            )
                         },
                         scope = scope
                     )
@@ -732,7 +826,10 @@ fun PhoneVerificationScreen(
                 onError = { msg, setupMissing ->
                     isSendingSms = false
                     isSetupError = setupMissing
-                    errorMessage = msg
+                    errorMessage = com.example.util.AppErrorMapper.sanitizeUserMessage(
+                        msg,
+                        "SMS verification couldn't start right now. Retry or continue for now."
+                    )
                 }
             )
         }
@@ -973,6 +1070,39 @@ fun PhoneVerificationScreen(
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                         maxLines = 1
                     )
+                }
+            }
+        }
+
+        if (!isModal && onContinueForNow != null && (hasAttemptedOrFailed || isSetupError || !errorMessage.isNullOrBlank())) {
+            val isDark = LocalIsDarkTheme.current
+            val amberBg = if (isDark) AmberContainerDark else AmberContainerLight
+            val amberFg = if (isDark) AmberOnContainerDark else AmberOnContainerLight
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = amberBg,
+                border = BorderStroke(1.dp, amberFg.copy(alpha = 0.25f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Unable to receive an SMS code right now? Continue to your workspace now — your phone remains unverified until you complete it later in Settings.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = amberFg
+                    )
+                    OnboardingSecondaryButton(
+                        onClick = onContinueForNow,
+                        enabled = !busy,
+                        modifier = Modifier.testTag("phone_verify_continue_later_btn")
+                    ) {
+                        Text(
+                            text = "Continue for now (Verify later in Settings)",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                    }
                 }
             }
         }

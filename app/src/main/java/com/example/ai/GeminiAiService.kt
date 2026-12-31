@@ -179,18 +179,8 @@ class GeminiAiService(
             runCatching { Log.e(TAG, msg, tr) }
         }
 
-        fun humanizeFailureReason(e: Throwable): String {
-            val raw = e.message.orEmpty().lowercase(Locale.ROOT)
-            return when {
-                "app check" in raw || "403" in raw || "permission" in raw ->
-                    "Firebase AI Logic / App Check not enabled in Firebase Console yet; replied with Local Engine."
-                "quota" in raw || "429" in raw || "resource_exhausted" in raw ->
-                    "Gemini quota limit reached; switched to Local Engine."
-                "timeout" in raw || "unavailable" in raw || "network" in raw || "unknownhost" in raw ->
-                    "Gemini unreachable/offline; replied with Local Engine."
-                else -> "Gemini unavailable right now; replied seamlessly with Local Engine."
-            }
-        }
+        fun humanizeFailureReason(e: Throwable): String =
+            com.example.util.AppErrorMapper.mapAiError(e)
     }
 
     suspend fun handleChatTurn(
@@ -299,13 +289,13 @@ class GeminiAiService(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            safeLogE("Gemini chat inference failed; falling back to local conversational engine", e)
+        } catch (t: Throwable) {
+            safeLogE("Gemini chat inference failed; falling back to local conversational engine", t)
             ChatAiOutcome(
                 turnResult = localResult,
                 usedGemini = false,
                 modelUsed = "Local Fallback",
-                fallbackReason = humanizeFailureReason(e)
+                fallbackReason = humanizeFailureReason(t)
             )
         }
     }
@@ -392,14 +382,14 @@ class GeminiAiService(
             )
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            safeLogE("Gemini personalization failed; using local StorePersonalizer", e)
+        } catch (t: Throwable) {
+            safeLogE("Gemini personalization failed; using local StorePersonalizer", t)
             PersonalizedStoreEmailOutcome(
                 subject = fallbackSubject,
                 body = fallbackBody,
                 usedGemini = false,
                 modelUsed = "Local Fallback",
-                fallbackReason = humanizeFailureReason(e)
+                fallbackReason = humanizeFailureReason(t)
             )
         }
     }

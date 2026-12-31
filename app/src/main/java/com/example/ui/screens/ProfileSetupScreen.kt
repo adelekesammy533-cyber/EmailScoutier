@@ -294,7 +294,10 @@ private fun ProfileFormContent(
             res.onSuccess { dataUri ->
                 form = form.copy(avatarType = AvatarType.PHOTO.key, avatarValue = dataUri)
             }.onFailure { err ->
-                photoError = err.localizedMessage ?: "Could not load selected image."
+                photoError = com.example.util.AppErrorMapper.sanitizeUserMessage(
+                    err.localizedMessage ?: err.message,
+                    "Could not load selected image."
+                )
             }
         }
     }

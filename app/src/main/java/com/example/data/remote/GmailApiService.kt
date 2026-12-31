@@ -1,10 +1,13 @@
 package com.example.data.remote
 
 import com.example.BuildConfig
+import com.example.util.AppErrorMapper
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Response
@@ -252,36 +255,37 @@ object GmailApiClient {
             inReplyTo = inReplyTo
         )
         return try {
-            val response = restApi.sendMessage(
-                bearerToken = "Bearer $accessToken",
-                body = GmailSendRequest(raw = rawMime, threadId = threadId?.takeIf { it.isNotBlank() })
-            )
+            val response = withTimeout(25_000L) {
+                restApi.sendMessage(
+                    bearerToken = "Bearer $accessToken",
+                    body = GmailSendRequest(raw = rawMime, threadId = threadId?.takeIf { it.isNotBlank() })
+                )
+            }
             if (response.isSuccessful) {
                 val msgId = response.body()?.id.orEmpty()
                 if (msgId.isNotBlank()) {
                     GmailSendOutcome.Sent(msgId)
                 } else {
-                    GmailSendOutcome.Error(response.code(), "Gmail API returned empty message ID.")
+                    GmailSendOutcome.Error(response.code(), "Gmail did not confirm the message ID. Check Sent before retrying.")
                 }
             } else {
-                val errBody = response.errorBody()?.string()?.take(240)
-                    ?: "HTTP ${response.code()} ${response.message()}"
+                val errBody = runCatching { response.errorBody()?.string()?.take(240) }.getOrNull()
+                val friendly = AppErrorMapper.mapGmailError(
+                    httpCode = response.code(),
+                    rawBody = errBody ?: response.message()
+                )
                 when (response.code()) {
-                    401, 403 -> GmailSendOutcome.AuthError(
-                        response.code(),
-                        "Gmail API HTTP ${response.code()}: Authorization rejected or Gmail API disabled."
-                    )
-                    429 -> GmailSendOutcome.RateLimited(
-                        response.code(),
-                        "Gmail API rate limit reached (HTTP 429): $errBody"
-                    )
-                    else -> GmailSendOutcome.Error(response.code(), errBody)
+                    401, 403 -> GmailSendOutcome.AuthError(response.code(), friendly)
+                    429 -> GmailSendOutcome.RateLimited(response.code(), friendly)
+                    else -> GmailSendOutcome.Error(response.code(), friendly)
                 }
             }
+        } catch (e: TimeoutCancellationException) {
+            GmailSendOutcome.Error(-1, AppErrorMapper.mapGmailError(error = e))
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            GmailSendOutcome.Error(-1, e.localizedMessage ?: "Network failure submitting to Gmail API")
+        } catch (t: Throwable) {
+            GmailSendOutcome.Error(-1, AppErrorMapper.mapGmailError(error = t))
         }
     }
 
@@ -299,68 +303,80 @@ object GmailApiClient {
                 folder == GmailFolderTab.ALL -> trimmed
                 else -> "${folder.gmailQuery} ($trimmed)"
             }
-            val listResp = restApi.listThreads(
-                bearerToken = "Bearer $accessToken",
-                query = effectiveQuery,
-                maxResults = maxResults.coerceIn(1, 50)
-            )
+            val listResp = withTimeout(15_000L) {
+                restApi.listThreads(
+                    bearerToken = "Bearer $accessToken",
+                    query = effectiveQuery,
+                    maxResults = maxResults.coerceIn(1, 50)
+                )
+            }
             if (!listResp.isSuccessful) {
+                val errBody = runCatching { listResp.errorBody()?.string()?.take(200) }.getOrNull()
                 return Result.failure(
-                    IllegalStateException("HTTP ${listResp.code()}: ${listResp.errorBody()?.string()?.take(200) ?: listResp.message()}")
+                    IllegalStateException(
+                        AppErrorMapper.mapGmailError(
+                            httpCode = listResp.code(),
+                            rawBody = errBody ?: listResp.message()
+                        )
+                    )
                 )
             }
             val refs = listResp.body()?.threads.orEmpty()
             val items = mutableListOf<InboxThreadItem>()
-            for (ref in refs) {
-                val detailResp = restApi.getThread("Bearer $accessToken", ref.id, format = "full")
-                if (!detailResp.isSuccessful) continue
-                val messages = detailResp.body()?.messages.orEmpty()
-                if (messages.isEmpty()) continue
-                val latest = messages.last()
-                val headers = latest.payload?.headers.orEmpty()
-                val fromHeader = headerValue(headers, "From")
-                val toHeader = headerValue(headers, "To")
-                val subject = headerValue(headers, "Subject").ifBlank { "(No Subject)" }
-                val rfcId = headerValue(headers, "Message-ID")
-                val isUnread = messages.any { "UNREAD" in it.labelIds }
-                val isInInbox = messages.any { "INBOX" in it.labelIds }
-                val isSent = messages.any { "SENT" in it.labelIds }
-                val isDraft = messages.any { "DRAFT" in it.labelIds }
-                val ts = latest.internalDate.toLongOrNull() ?: 0L
-                val emailOnly = extractEmailAddress(fromHeader)
-                val toEmailOnly = extractEmailAddress(toHeader)
-                val senderLabel = formatThreadDisplaySender(
-                    fromHeader = fromHeader,
-                    fromEmail = emailOnly,
-                    toEmail = toEmailOnly,
-                    isSent = isSent,
-                    isInInbox = isInInbox,
-                    folder = folder
-                )
-                items.add(
-                    InboxThreadItem(
-                        threadId = ref.id,
-                        latestMessageId = latest.id,
-                        rfcMessageId = rfcId,
-                        sender = senderLabel,
-                        senderEmail = emailOnly,
-                        subject = subject,
-                        snippet = decodeBasicHtmlEntities(latest.snippet.ifBlank { ref.snippet }),
-                        timestampMs = ts,
-                        isUnread = isUnread,
-                        messageCount = messages.size,
-                        isInInbox = isInInbox,
-                        recipientEmail = toEmailOnly,
+            withTimeout(25_000L) {
+                for (ref in refs) {
+                    val detailResp = restApi.getThread("Bearer $accessToken", ref.id, format = "full")
+                    if (!detailResp.isSuccessful) continue
+                    val messages = detailResp.body()?.messages.orEmpty()
+                    if (messages.isEmpty()) continue
+                    val latest = messages.last()
+                    val headers = latest.payload?.headers.orEmpty()
+                    val fromHeader = headerValue(headers, "From")
+                    val toHeader = headerValue(headers, "To")
+                    val subject = headerValue(headers, "Subject").ifBlank { "(No Subject)" }
+                    val rfcId = headerValue(headers, "Message-ID")
+                    val isUnread = messages.any { "UNREAD" in it.labelIds }
+                    val isInInbox = messages.any { "INBOX" in it.labelIds }
+                    val isSent = messages.any { "SENT" in it.labelIds }
+                    val isDraft = messages.any { "DRAFT" in it.labelIds }
+                    val ts = latest.internalDate.toLongOrNull() ?: 0L
+                    val emailOnly = extractEmailAddress(fromHeader)
+                    val toEmailOnly = extractEmailAddress(toHeader)
+                    val senderLabel = formatThreadDisplaySender(
+                        fromHeader = fromHeader,
+                        fromEmail = emailOnly,
+                        toEmail = toEmailOnly,
                         isSent = isSent,
-                        isDraft = isDraft
+                        isInInbox = isInInbox,
+                        folder = folder
                     )
-                )
+                    items.add(
+                        InboxThreadItem(
+                            threadId = ref.id,
+                            latestMessageId = latest.id,
+                            rfcMessageId = rfcId,
+                            sender = senderLabel,
+                            senderEmail = emailOnly,
+                            subject = subject,
+                            snippet = decodeBasicHtmlEntities(latest.snippet.ifBlank { ref.snippet }),
+                            timestampMs = ts,
+                            isUnread = isUnread,
+                            messageCount = messages.size,
+                            isInInbox = isInInbox,
+                            recipientEmail = toEmailOnly,
+                            isSent = isSent,
+                            isDraft = isDraft
+                        )
+                    )
+                }
             }
             Result.success(items.sortedByDescending { it.timestampMs })
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(IllegalStateException(AppErrorMapper.mapGmailError(error = e), e))
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            Result.failure(e)
+        } catch (t: Throwable) {
+            Result.failure(IllegalStateException(AppErrorMapper.mapGmailError(error = t), t))
         }
     }
 
@@ -370,13 +386,21 @@ object GmailApiClient {
         restApi: GmailRestApi = api
     ): Result<InboxMessageItem> {
         return try {
-            val resp = restApi.getMessage("Bearer $accessToken", messageId, format = "full")
+            val resp = withTimeout(20_000L) {
+                restApi.getMessage("Bearer $accessToken", messageId, format = "full")
+            }
             if (!resp.isSuccessful) {
+                val errBody = runCatching { resp.errorBody()?.string()?.take(200) }.getOrNull()
                 return Result.failure(
-                    IllegalStateException("HTTP ${resp.code()}: ${resp.errorBody()?.string()?.take(200) ?: resp.message()}")
+                    IllegalStateException(
+                        AppErrorMapper.mapGmailError(
+                            httpCode = resp.code(),
+                            rawBody = errBody ?: resp.message()
+                        )
+                    )
                 )
             }
-            val msg = resp.body() ?: return Result.failure(IllegalStateException("Message body was empty."))
+            val msg = resp.body() ?: return Result.failure(IllegalStateException("Message content could not be loaded."))
             val headers = msg.payload?.headers.orEmpty()
             Result.success(
                 InboxMessageItem(
@@ -390,10 +414,12 @@ object GmailApiClient {
                     isUnread = "UNREAD" in msg.labelIds
                 )
             )
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(IllegalStateException(AppErrorMapper.mapGmailError(error = e), e))
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            Result.failure(e)
+        } catch (t: Throwable) {
+            Result.failure(IllegalStateException(AppErrorMapper.mapGmailError(error = t), t))
         }
     }
 
@@ -469,10 +495,18 @@ object GmailApiClient {
         restApi: GmailRestApi = api
     ): Result<List<InboxMessageItem>> {
         return try {
-            val resp = restApi.getThread("Bearer $accessToken", threadId, format = "full")
+            val resp = withTimeout(20_000L) {
+                restApi.getThread("Bearer $accessToken", threadId, format = "full")
+            }
             if (!resp.isSuccessful) {
+                val errBody = runCatching { resp.errorBody()?.string()?.take(200) }.getOrNull()
                 return Result.failure(
-                    IllegalStateException("HTTP ${resp.code()}: ${resp.errorBody()?.string()?.take(200) ?: resp.message()}")
+                    IllegalStateException(
+                        AppErrorMapper.mapGmailError(
+                            httpCode = resp.code(),
+                            rawBody = errBody ?: resp.message()
+                        )
+                    )
                 )
             }
             val parsed = resp.body()?.messages.orEmpty().map { msg ->
@@ -489,10 +523,12 @@ object GmailApiClient {
                 )
             }
             Result.success(parsed)
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(IllegalStateException(AppErrorMapper.mapGmailError(error = e), e))
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            Result.failure(e)
+        } catch (t: Throwable) {
+            Result.failure(IllegalStateException(AppErrorMapper.mapGmailError(error = t), t))
         }
     }
 
@@ -504,23 +540,32 @@ object GmailApiClient {
         restApi: GmailRestApi = api
     ): InboxActionOutcome {
         return try {
-            val resp = restApi.modifyMessage(
-                bearerToken = "Bearer $accessToken",
-                messageId = messageId,
-                body = GmailModifyMessageRequest(addLabelIds = addLabels, removeLabelIds = removeLabels)
-            )
+            val resp = withTimeout(20_000L) {
+                restApi.modifyMessage(
+                    bearerToken = "Bearer $accessToken",
+                    messageId = messageId,
+                    body = GmailModifyMessageRequest(addLabelIds = addLabels, removeLabelIds = removeLabels)
+                )
+            }
             when {
                 resp.isSuccessful -> InboxActionOutcome.Success
                 resp.code() == 403 -> InboxActionOutcome.ScopeRequired(
                     "Mark read/unread and Archive need the gmail.modify scope. This account currently uses read + send access only."
                 )
                 resp.code() == 401 -> InboxActionOutcome.Failed("Gmail authorization expired. Reconnect this account in Gmail Accounts.")
-                else -> InboxActionOutcome.Failed("HTTP ${resp.code()}: ${resp.message().ifBlank { "Action failed" }}")
+                else -> InboxActionOutcome.Failed(
+                    AppErrorMapper.mapGmailError(
+                        httpCode = resp.code(),
+                        rawBody = runCatching { resp.errorBody()?.string()?.take(200) }.getOrNull() ?: resp.message()
+                    )
+                )
             }
+        } catch (e: TimeoutCancellationException) {
+            InboxActionOutcome.Failed(AppErrorMapper.mapGmailError(error = e))
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            InboxActionOutcome.Failed(e.localizedMessage ?: "Network error updating message labels.")
+        } catch (t: Throwable) {
+            InboxActionOutcome.Failed(AppErrorMapper.mapGmailError(error = t))
         }
     }
 

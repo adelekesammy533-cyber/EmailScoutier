@@ -12,6 +12,7 @@ import com.example.csv.CsvTargetField
 import com.example.csv.CsvValidationPreview
 import com.example.csv.ParsedCsvTable
 import com.example.data.local.DashboardHistoryPrefs
+import com.example.data.local.PendingVerificationFlags
 import com.example.data.model.AppNotification
 import com.example.data.model.Campaign
 import com.example.data.model.CampaignLog
@@ -34,6 +35,7 @@ import com.example.data.repository.EmailScoutierRepository
 import com.example.scraper.BulkEmailScraper
 import com.example.scraper.DomainScrapeRow
 import com.example.scraper.DomainScrapeStatus
+import com.example.util.AppErrorMapper
 import com.example.worker.CampaignWorkScheduler
 import com.example.worker.RedeemCodeOutcome
 import com.example.worker.StorePersonalizer
@@ -99,7 +101,8 @@ class EmailScoutierViewModel(
     private val repository: EmailScoutierRepository,
     private val currentUserId: String,
     private val userDisplayName: String,
-    private val userEmail: String
+    private val userEmail: String,
+    private val historyPrefs: DashboardHistoryPrefs? = null
 ) : ViewModel() {
 
     private fun <T> Flow<T>.asUiState(label: String): StateFlow<UiState<T>> =
@@ -111,7 +114,7 @@ class EmailScoutierViewModel(
                 if (firestoreError == null && error is CancellationException) throw error
                 val rootError = firestoreError ?: error
                 Log.w(TAG, "Error observing $label", rootError)
-                emit(UiState.Error(rootError.message ?: "Failed to load $label"))
+                emit(UiState.Error(AppErrorMapper.mapFirestoreError(rootError, action = "load $label")))
             }
             .stateIn(
                 scope = viewModelScope,
@@ -121,6 +124,22 @@ class EmailScoutierViewModel(
 
     val settingsState: StateFlow<UiState<UserSettings?>> =
         repository.observeUserSettings(currentUserId).asUiState("workspace settings")
+
+    val cachedSettingsState: StateFlow<UserSettings?> =
+        (historyPrefs?.observeCachedUserSettings(currentUserId) ?: flowOf(null))
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = null
+            )
+
+    val pendingFlagsState: StateFlow<PendingVerificationFlags> =
+        (historyPrefs?.observeVerificationPendingFlags(currentUserId) ?: flowOf(PendingVerificationFlags()))
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = PendingVerificationFlags()
+            )
 
     val gmailAccountsState: StateFlow<UiState<List<GmailAccount>>> =
         repository.observeGmailAccounts(currentUserId).asUiState("Gmail accounts")
@@ -213,10 +232,19 @@ class EmailScoutierViewModel(
         viewModelScope.launch {
             repository.ensureUserSettingsInitialized(userDisplayName, userEmail)
         }
+        if (historyPrefs != null) {
+            viewModelScope.launch {
+                settingsState.collect { st ->
+                    val remote = (st as? UiState.Success)?.data ?: return@collect
+                    historyPrefs.saveCachedUserSettings(currentUserId, remote)
+                }
+            }
+        }
     }
 
     fun recordEmailVerified(onComplete: () -> Unit = {}) {
         viewModelScope.launch {
+            historyPrefs?.setEmailVerificationPending(currentUserId, false)
             repository.recordEmailVerified()
             onComplete()
         }
@@ -224,11 +252,34 @@ class EmailScoutierViewModel(
 
     fun recordPhoneVerified(e164Phone: String, onComplete: (Result<Unit>) -> Unit = {}) {
         viewModelScope.launch {
+            historyPrefs?.setPhoneVerificationPending(currentUserId, false)
             val res = repository.recordPhoneVerified(e164Phone)
             if (res.isSuccess) {
                 postToast("Phone number verified")
             }
             onComplete(res)
+        }
+    }
+
+    fun markEmailVerificationPending() {
+        viewModelScope.launch {
+            historyPrefs?.setEmailVerificationPending(currentUserId, true)
+            runCatching { repository.updateVerificationPendingFlags(emailPending = true) }
+            postToast("Continuing for now — complete email verification anytime in Settings.")
+        }
+    }
+
+    fun markPhoneVerificationPending() {
+        viewModelScope.launch {
+            historyPrefs?.setPhoneVerificationPending(currentUserId, true)
+            runCatching { repository.updateVerificationPendingFlags(phonePending = true) }
+            postToast("Continuing for now — complete phone verification anytime in Settings.")
+        }
+    }
+
+    fun dismissVerificationBanner() {
+        viewModelScope.launch {
+            historyPrefs?.setVerificationBannerDismissed(currentUserId, true)
         }
     }
 
@@ -434,7 +485,7 @@ class EmailScoutierViewModel(
                 }
             )
         } else {
-            postToast(res.exceptionOrNull()?.localizedMessage ?: "Failed to save Gmail account")
+            postToast(AppErrorMapper.mapFirestoreError(res.exceptionOrNull(), "save Gmail account"))
         }
     }
 
@@ -443,7 +494,7 @@ class EmailScoutierViewModel(
             val res = repository.setDefaultGmailAccount(account.id)
             postToast(
                 if (res.isSuccess) "${account.email} set as default sender"
-                else res.exceptionOrNull()?.localizedMessage ?: "Failed to update default account"
+                else AppErrorMapper.mapFirestoreError(res.exceptionOrNull(), "update default sender")
             )
         }
     }
@@ -453,7 +504,7 @@ class EmailScoutierViewModel(
             val res = repository.updateGmailAccountDailyLimit(account.id, dailyLimit)
             postToast(
                 if (res.isSuccess) "Updated daily limit for ${account.email} to ${dailyLimit.coerceIn(1L, 5000L)}"
-                else res.exceptionOrNull()?.localizedMessage ?: "Failed to update daily limit"
+                else AppErrorMapper.mapFirestoreError(res.exceptionOrNull(), "update daily limit")
             )
         }
     }
@@ -568,7 +619,10 @@ class EmailScoutierViewModel(
     fun createContactList(name: String, description: String) {
         viewModelScope.launch {
             val res = repository.createContactList(name, description)
-            postToast(if (res.isSuccess) "Created list \"$name\"" else res.exceptionOrNull()?.localizedMessage ?: "Failed to create list")
+            postToast(
+                if (res.isSuccess) "Created list \"$name\""
+                else AppErrorMapper.mapFirestoreError(res.exceptionOrNull(), "create contact list")
+            )
         }
     }
 
@@ -593,7 +647,7 @@ class EmailScoutierViewModel(
                 if (res.isSuccess) {
                     if (isNew) "Contact added" else "Contact updated"
                 } else {
-                    res.exceptionOrNull()?.localizedMessage ?: "Unable to save contact"
+                    AppErrorMapper.mapFirestoreError(res.exceptionOrNull(), "save contact")
                 }
             )
         }
@@ -633,9 +687,14 @@ class EmailScoutierViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
                 _csvWizard.update {
-                    it.copy(errorMessage = e.localizedMessage ?: "Unable to read CSV file")
+                    it.copy(
+                        errorMessage = AppErrorMapper.sanitizeUserMessage(
+                            t.localizedMessage,
+                            fallback = "Unable to read CSV file."
+                        )
+                    )
                 }
             }
         }
@@ -708,7 +767,7 @@ class EmailScoutierViewModel(
                 _csvWizard.update {
                     it.copy(
                         isImporting = false,
-                        errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Import failed"
+                        errorMessage = AppErrorMapper.mapFirestoreError(res.exceptionOrNull(), "import contacts")
                     )
                 }
             }
@@ -799,7 +858,7 @@ class EmailScoutierViewModel(
                         postToast("Campaign saved as draft")
                     }
                 } else {
-                    postToast(res.exceptionOrNull()?.localizedMessage ?: "Failed to create campaign")
+                    postToast(AppErrorMapper.mapFirestoreError(res.exceptionOrNull(), "create campaign"))
                 }
             } else {
                 val res = repository.updateCampaign(prepared)
@@ -814,7 +873,7 @@ class EmailScoutierViewModel(
                         postToast("Campaign updated")
                     }
                 } else {
-                    postToast(res.exceptionOrNull()?.localizedMessage ?: "Failed to update campaign")
+                    postToast(AppErrorMapper.mapFirestoreError(res.exceptionOrNull(), "update campaign"))
                 }
             }
         }
@@ -863,7 +922,7 @@ class EmailScoutierViewModel(
                 CampaignWorkScheduler.enqueueCampaign(context, currentUserId, campaign.id, delayMs)
                 postToast(if (delayMs > 0L) "Campaign scheduled" else "Campaign started")
             } else {
-                postToast(res.exceptionOrNull()?.localizedMessage ?: "Failed to start campaign")
+                postToast(AppErrorMapper.mapFirestoreError(res.exceptionOrNull(), "start campaign"))
             }
         }
     }
@@ -936,7 +995,7 @@ class EmailScoutierViewModel(
                     postToast("No failed deliveries found to retry.")
                 }
             } else {
-                postToast(res.exceptionOrNull()?.localizedMessage ?: "Failed to queue retries")
+                postToast(AppErrorMapper.mapFirestoreError(res.exceptionOrNull(), "queue retries"))
             }
         }
     }
@@ -1077,15 +1136,19 @@ class EmailScoutierViewModel(
             if (res.isSuccess) {
                 postToast("Activity history cleared")
             } else {
-                postToast(res.exceptionOrNull()?.localizedMessage ?: "Failed to clear activity history")
+                postToast(AppErrorMapper.mapFirestoreError(res.exceptionOrNull(), "clear activity history"))
             }
         }
     }
 
     fun updateSettings(settings: UserSettings) {
         viewModelScope.launch {
+            historyPrefs?.saveCachedUserSettings(currentUserId, settings)
             val res = repository.updateUserSettings(settings)
-            postToast(if (res.isSuccess) "Settings saved" else res.exceptionOrNull()?.localizedMessage ?: "Failed to save settings")
+            postToast(
+                if (res.isSuccess) "Settings saved"
+                else AppErrorMapper.mapFirestoreError(res.exceptionOrNull(), "save settings")
+            )
         }
     }
 
@@ -1113,15 +1176,47 @@ class EmailScoutierViewModel(
             _isSavingProfile.value = true
             _profileSaveError.value = null
             try {
+                val base = (settingsState.value as? UiState.Success)?.data
+                    ?: cachedSettingsState.value
+                    ?: UserSettings(userId = currentUserId, email = userEmail)
+                val cleanPhone = form.phoneNumber.trim().take(40)
+                val prevVerifiedNorm = com.example.auth.VerificationSupport.combineToE164("", base.phoneVerifiedNumber)
+                val newPhoneNorm = com.example.auth.VerificationSupport.combineToE164("", cleanPhone)
+                val phoneChanged = prevVerifiedNorm.isNotBlank() && newPhoneNorm != prevVerifiedNorm
+                val mergedLocal = base.copy(
+                    userId = currentUserId,
+                    displayName = form.fullName.trim().take(120),
+                    email = base.email.ifBlank { userEmail },
+                    profileCompleted = true,
+                    phoneNumber = cleanPhone,
+                    country = form.country.trim().take(80),
+                    city = form.city.trim().take(80),
+                    businessRole = form.businessRole.trim().take(120),
+                    website = com.example.profile.ProfileValidator.normalizeWebsite(form.website).take(240),
+                    avatarType = form.avatarType.trim().uppercase(),
+                    avatarValue = form.avatarValue.trim().take(80_000),
+                    avatarUpdatedAtMs = System.currentTimeMillis(),
+                    verificationGateEnforced = if (!base.profileCompleted || base.verificationGateEnforced) true else false,
+                    phoneVerified = if (phoneChanged) false else base.phoneVerified,
+                    phoneVerifiedNumber = if (phoneChanged) "" else base.phoneVerifiedNumber,
+                    phoneVerifiedAtMs = if (phoneChanged) 0L else base.phoneVerifiedAtMs
+                )
+                historyPrefs?.saveCachedUserSettings(currentUserId, mergedLocal)
+
                 val res = repository.saveUserProfile(form, userEmail)
                 if (res.isSuccess) {
                     postToast("Profile saved")
                     onSuccess()
                 } else {
-                    val err = res.exceptionOrNull()?.localizedMessage
-                        ?: "Could not save profile. Please check your connection and try again."
-                    _profileSaveError.value = err
-                    postToast(err)
+                    if (historyPrefs != null) {
+                        postToast("Profile saved on this device. Cloud sync will retry when available.")
+                        _profileSaveError.value = null
+                        onSuccess()
+                    } else {
+                        val err = AppErrorMapper.mapFirestoreError(res.exceptionOrNull(), "save profile")
+                        _profileSaveError.value = err
+                        postToast(err)
+                    }
                 }
             } finally {
                 _isSavingProfile.value = false
@@ -1540,7 +1635,7 @@ class EmailScoutierViewModel(
                     )
                     postToast("Imported $inserted contacts into $listName ($duplicateCount duplicates skipped).")
                 } else {
-                    postToast(res.exceptionOrNull()?.localizedMessage ?: "Failed to import scraped contacts")
+                    postToast(AppErrorMapper.mapFirestoreError(res.exceptionOrNull(), "import scraped contacts"))
                 }
             } finally {
                 _bulkScraper.update { it.copy(isImporting = false) }
@@ -1592,7 +1687,7 @@ class EmailScoutierViewModel(
                 ) {
                     "Support messaging requires updated Firestore rules to be deployed first."
                 } else {
-                    err?.localizedMessage ?: "Could not send support message."
+                    AppErrorMapper.mapFirestoreError(err, "send support message")
                 }
                 _supportSubmitFeedback.value = false to msg
             }
@@ -1631,7 +1726,7 @@ class EmailScoutierViewModel(
                 ) {
                     "Admin requests require updated Firestore rules to be deployed first."
                 } else {
-                    err?.localizedMessage ?: "Could not submit admin request."
+                    AppErrorMapper.mapFirestoreError(err, "submit admin request")
                 }
                 _adminRequestSubmitFeedback.value = false to msg
             }

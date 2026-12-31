@@ -994,7 +994,10 @@ object BulkEmailScraper {
                     }
                 } catch (e: Exception) {
                     return@withContext FetchOutcome.NetworkError(
-                        e.localizedMessage ?: "Connection failed"
+                        com.example.util.AppErrorMapper.sanitizeUserMessage(
+                            e.localizedMessage,
+                            fallback = "Connection failed"
+                        )
                     )
                 }
             }

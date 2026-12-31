@@ -605,28 +605,8 @@ fun LoadingStateBox(label: String = "Loading workspace data...") {
     }
 }
 
-fun friendlyErrorMessage(raw: String?): String {
-    val msg = raw?.trim().orEmpty()
-    val lower = msg.lowercase(Locale.ROOT)
-    return when {
-        msg.isBlank() -> "Something went wrong. Please try again."
-        "permission_denied" in lower || "missing or insufficient permissions" in lower ->
-            "Access was denied for this workspace record. Please sign out and back in, then retry."
-        "401" in lower || "unauthenticated" in lower || "invalid credentials" in lower ->
-            "Your Gmail authorization expired. Reconnect this account in Gmail Accounts."
-        "403" in lower && "insufficient" in lower ->
-            "This Gmail account needs extra permission for that action. Reconnect or use supported read/send actions."
-        "403" in lower ->
-            "Google blocked this request (403). Verify the Gmail address is an approved test user and Gmail API is enabled."
-        "429" in lower || "quota" in lower || "rate limit" in lower ->
-            "Gmail rate limit reached. Wait a few minutes or lower sending speed, then retry."
-        "timeout" in lower || "timed out" in lower ->
-            "The connection timed out. Check your internet connection and try again."
-        "unable to resolve host" in lower || "unknownhost" in lower || "network" in lower ->
-            "No internet connection or server unreachable. Please check your connection and try again."
-        else -> msg
-    }
-}
+fun friendlyErrorMessage(raw: String?): String =
+    com.example.util.AppErrorMapper.sanitizeUserMessage(raw)
 
 @Composable
 fun ErrorBannerCard(message: String, modifier: Modifier = Modifier) {

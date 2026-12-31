@@ -200,6 +200,41 @@ class EmailScoutierRepository(
 
     // region User Settings
 
+    private suspend fun healOrCreateBaseUserSettingsDoc(
+        uid: String,
+        displayName: String = auth.currentUser?.displayName.orEmpty(),
+        email: String = auth.currentUser?.email.orEmpty()
+    ) {
+        val docRef = userDoc(uid)
+        val snap = docRef.get().await()
+        if (!snap.exists()) {
+            val payload = mapOf(
+                "userId" to uid,
+                "displayName" to displayName.trim().take(120).ifBlank { "Workspace User" },
+                "email" to email.trim().take(254),
+                "dailySendQuota" to 200L,
+                "defaultSendIntervalSec" to 15L,
+                "notifyCampaignStart" to true,
+                "notifyCampaignComplete" to true,
+                "notifyCampaignError" to true,
+                "notifyGmailAuth" to true,
+                "unsubscribeFooterEnabled" to true,
+                "unsubscribeFooterText" to "If you prefer not to receive future emails, simply reply with UNSUBSCRIBE.",
+                "verificationGateEnforced" to true,
+                "emailVerified" to (auth.currentUser?.isEmailVerified == true),
+                "emailVerifiedAtMs" to if (auth.currentUser?.isEmailVerified == true) System.currentTimeMillis() else 0L,
+                "emailVerificationPending" to false,
+                "phoneVerified" to !auth.currentUser?.phoneNumber.isNullOrBlank(),
+                "phoneVerifiedNumber" to auth.currentUser?.phoneNumber.orEmpty(),
+                "phoneVerifiedAtMs" to if (!auth.currentUser?.phoneNumber.isNullOrBlank()) System.currentTimeMillis() else 0L,
+                "phoneVerificationPending" to false,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            docRef.set(payload).await()
+        }
+    }
+
     suspend fun ensureUserSettingsInitialized(
         displayName: String,
         email: String
@@ -207,39 +242,16 @@ class EmailScoutierRepository(
         var docPath = "users/unauthenticated"
         return try {
             val uid = requireUserId()
-            val docRef = userDoc(uid)
-            docPath = docRef.path
-            val snap = docRef.get().await()
-            if (!snap.exists()) {
-                val payload = mapOf(
-                    "userId" to uid,
-                    "displayName" to displayName.take(120).ifBlank { "Workspace User" },
-                    "email" to email.take(254),
-                    "dailySendQuota" to 200L,
-                    "defaultSendIntervalSec" to 15L,
-                    "notifyCampaignStart" to true,
-                    "notifyCampaignComplete" to true,
-                    "notifyCampaignError" to true,
-                    "notifyGmailAuth" to true,
-                    "unsubscribeFooterEnabled" to true,
-                    "unsubscribeFooterText" to "If you prefer not to receive future emails, simply reply with UNSUBSCRIBE.",
-                    "verificationGateEnforced" to true,
-                    "emailVerified" to (auth.currentUser?.isEmailVerified == true),
-                    "emailVerifiedAtMs" to if (auth.currentUser?.isEmailVerified == true) System.currentTimeMillis() else 0L,
-                    "phoneVerified" to !auth.currentUser?.phoneNumber.isNullOrBlank(),
-                    "phoneVerifiedNumber" to auth.currentUser?.phoneNumber.orEmpty(),
-                    "phoneVerifiedAtMs" to if (!auth.currentUser?.phoneNumber.isNullOrBlank()) System.currentTimeMillis() else 0L,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                docRef.set(payload).await()
+            docPath = userDoc(uid).path
+            kotlinx.coroutines.withTimeout(15_000L) {
+                healOrCreateBaseUserSettingsDoc(uid, displayName, email)
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docPath)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            (t as? Exception)?.let { handleFirestoreError(it, OperationType.WRITE, docPath) }
+            Result.failure(t)
         }
     }
 
@@ -249,26 +261,29 @@ class EmailScoutierRepository(
             val uid = requireUserId()
             val docRef = userDoc(uid)
             docPath = docRef.path
-            val payload = mapOf(
-                "displayName" to settings.displayName.trim().take(120),
-                "email" to settings.email.trim().take(254),
-                "dailySendQuota" to settings.dailySendQuota.coerceIn(1L, 5000L),
-                "defaultSendIntervalSec" to settings.defaultSendIntervalSec.coerceIn(3L, 3600L),
-                "notifyCampaignStart" to settings.notifyCampaignStart,
-                "notifyCampaignComplete" to settings.notifyCampaignComplete,
-                "notifyCampaignError" to settings.notifyCampaignError,
-                "notifyGmailAuth" to settings.notifyGmailAuth,
-                "unsubscribeFooterEnabled" to settings.unsubscribeFooterEnabled,
-                "unsubscribeFooterText" to settings.unsubscribeFooterText.trim().take(500),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            docRef.update(payload).await()
+            kotlinx.coroutines.withTimeout(15_000L) {
+                healOrCreateBaseUserSettingsDoc(uid, settings.displayName, settings.email)
+                val payload = mapOf(
+                    "displayName" to settings.displayName.trim().take(120),
+                    "email" to settings.email.trim().take(254),
+                    "dailySendQuota" to settings.dailySendQuota.coerceIn(1L, 5000L),
+                    "defaultSendIntervalSec" to settings.defaultSendIntervalSec.coerceIn(3L, 3600L),
+                    "notifyCampaignStart" to settings.notifyCampaignStart,
+                    "notifyCampaignComplete" to settings.notifyCampaignComplete,
+                    "notifyCampaignError" to settings.notifyCampaignError,
+                    "notifyGmailAuth" to settings.notifyGmailAuth,
+                    "unsubscribeFooterEnabled" to settings.unsubscribeFooterEnabled,
+                    "unsubscribeFooterText" to settings.unsubscribeFooterText.trim().take(500),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.update(payload).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            (t as? Exception)?.let { handleFirestoreError(it, OperationType.UPDATE, docPath) }
+            Result.failure(t)
         }
     }
 
@@ -281,90 +296,94 @@ class EmailScoutierRepository(
             val uid = requireUserId()
             val docRef = userDoc(uid)
             docPath = docRef.path
-            val snap = docRef.get().await()
-            val cleanName = form.fullName.trim().take(120)
-            val cleanPhone = form.phoneNumber.trim().take(40)
-            val cleanCountry = form.country.trim().take(80)
-            val cleanCity = form.city.trim().take(80)
-            val cleanRole = form.businessRole.trim().take(120)
-            val cleanWebsite = com.example.profile.ProfileValidator.normalizeWebsite(form.website).take(240)
-            val cleanAvatarType = form.avatarType.trim().uppercase()
-            val cleanAvatarValue = form.avatarValue.trim().take(80_000)
-            val nowMs = System.currentTimeMillis()
+            kotlinx.coroutines.withTimeout(15_000L) {
+                val snap = docRef.get().await()
+                val cleanName = form.fullName.trim().take(120)
+                val cleanPhone = form.phoneNumber.trim().take(40)
+                val cleanCountry = form.country.trim().take(80)
+                val cleanCity = form.city.trim().take(80)
+                val cleanRole = form.businessRole.trim().take(120)
+                val cleanWebsite = com.example.profile.ProfileValidator.normalizeWebsite(form.website).take(240)
+                val cleanAvatarType = form.avatarType.trim().uppercase()
+                val cleanAvatarValue = form.avatarValue.trim().take(80_000)
+                val nowMs = System.currentTimeMillis()
 
-            if (!snap.exists()) {
-                val authPhone = auth.currentUser?.phoneNumber.orEmpty()
-                val matchesAuthPhone = authPhone.isNotBlank() &&
-                    com.example.auth.VerificationSupport.combineToE164("", authPhone) ==
-                    com.example.auth.VerificationSupport.combineToE164("", cleanPhone)
-                val payload = mapOf(
-                    "userId" to uid,
-                    "displayName" to cleanName,
-                    "email" to (auth.currentUser?.email ?: fallbackEmail).trim().take(254),
-                    "dailySendQuota" to 200L,
-                    "defaultSendIntervalSec" to 15L,
-                    "notifyCampaignStart" to true,
-                    "notifyCampaignComplete" to true,
-                    "notifyCampaignError" to true,
-                    "notifyGmailAuth" to true,
-                    "unsubscribeFooterEnabled" to true,
-                    "unsubscribeFooterText" to "If you prefer not to receive future emails, simply reply with UNSUBSCRIBE.",
-                    "profileCompleted" to true,
-                    "phoneNumber" to cleanPhone,
-                    "country" to cleanCountry,
-                    "city" to cleanCity,
-                    "businessRole" to cleanRole,
-                    "website" to cleanWebsite,
-                    "avatarType" to cleanAvatarType,
-                    "avatarValue" to cleanAvatarValue,
-                    "avatarUpdatedAtMs" to nowMs,
-                    "verificationGateEnforced" to true,
-                    "emailVerified" to (auth.currentUser?.isEmailVerified == true),
-                    "emailVerifiedAtMs" to if (auth.currentUser?.isEmailVerified == true) nowMs else 0L,
-                    "phoneVerified" to matchesAuthPhone,
-                    "phoneVerifiedNumber" to if (matchesAuthPhone) authPhone else "",
-                    "phoneVerifiedAtMs" to if (matchesAuthPhone) nowMs else 0L,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                docRef.set(payload).await()
-            } else {
-                val prevVerifiedNumber = snap.getString("phoneVerifiedNumber").orEmpty()
-                val prevNormalized = com.example.auth.VerificationSupport.combineToE164("", prevVerifiedNumber)
-                val newNormalized = com.example.auth.VerificationSupport.combineToE164("", cleanPhone)
-                val wasProfileCompleted = snap.getBoolean("profileCompleted") == true
-                val prevGateEnforced = snap.getBoolean("verificationGateEnforced") == true
-                val phoneChanged = prevNormalized.isNotBlank() && newNormalized != prevNormalized
-                val payload = mutableMapOf<String, Any>(
-                    "displayName" to cleanName,
-                    "profileCompleted" to true,
-                    "phoneNumber" to cleanPhone,
-                    "country" to cleanCountry,
-                    "city" to cleanCity,
-                    "businessRole" to cleanRole,
-                    "website" to cleanWebsite,
-                    "avatarType" to cleanAvatarType,
-                    "avatarValue" to cleanAvatarValue,
-                    "avatarUpdatedAtMs" to nowMs,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                // Enforce verification gate for incomplete accounts; preserve grandfathered legacy users
-                if (!wasProfileCompleted || prevGateEnforced) {
-                    payload["verificationGateEnforced"] = true
+                if (!snap.exists()) {
+                    val authPhone = auth.currentUser?.phoneNumber.orEmpty()
+                    val matchesAuthPhone = authPhone.isNotBlank() &&
+                        com.example.auth.VerificationSupport.combineToE164("", authPhone) ==
+                        com.example.auth.VerificationSupport.combineToE164("", cleanPhone)
+                    val payload = mapOf(
+                        "userId" to uid,
+                        "displayName" to cleanName,
+                        "email" to (auth.currentUser?.email ?: fallbackEmail).trim().take(254),
+                        "dailySendQuota" to 200L,
+                        "defaultSendIntervalSec" to 15L,
+                        "notifyCampaignStart" to true,
+                        "notifyCampaignComplete" to true,
+                        "notifyCampaignError" to true,
+                        "notifyGmailAuth" to true,
+                        "unsubscribeFooterEnabled" to true,
+                        "unsubscribeFooterText" to "If you prefer not to receive future emails, simply reply with UNSUBSCRIBE.",
+                        "profileCompleted" to true,
+                        "phoneNumber" to cleanPhone,
+                        "country" to cleanCountry,
+                        "city" to cleanCity,
+                        "businessRole" to cleanRole,
+                        "website" to cleanWebsite,
+                        "avatarType" to cleanAvatarType,
+                        "avatarValue" to cleanAvatarValue,
+                        "avatarUpdatedAtMs" to nowMs,
+                        "verificationGateEnforced" to true,
+                        "emailVerified" to (auth.currentUser?.isEmailVerified == true),
+                        "emailVerifiedAtMs" to if (auth.currentUser?.isEmailVerified == true) nowMs else 0L,
+                        "emailVerificationPending" to false,
+                        "phoneVerified" to matchesAuthPhone,
+                        "phoneVerifiedNumber" to if (matchesAuthPhone) authPhone else "",
+                        "phoneVerifiedAtMs" to if (matchesAuthPhone) nowMs else 0L,
+                        "phoneVerificationPending" to false,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    docRef.set(payload).await()
+                } else {
+                    val prevVerifiedNumber = snap.getString("phoneVerifiedNumber").orEmpty()
+                    val prevNormalized = com.example.auth.VerificationSupport.combineToE164("", prevVerifiedNumber)
+                    val newNormalized = com.example.auth.VerificationSupport.combineToE164("", cleanPhone)
+                    val wasProfileCompleted = snap.getBoolean("profileCompleted") == true
+                    val prevGateEnforced = snap.getBoolean("verificationGateEnforced") == true
+                    val phoneChanged = prevNormalized.isNotBlank() && newNormalized != prevNormalized
+                    val payload = mutableMapOf<String, Any>(
+                        "displayName" to cleanName,
+                        "profileCompleted" to true,
+                        "phoneNumber" to cleanPhone,
+                        "country" to cleanCountry,
+                        "city" to cleanCity,
+                        "businessRole" to cleanRole,
+                        "website" to cleanWebsite,
+                        "avatarType" to cleanAvatarType,
+                        "avatarValue" to cleanAvatarValue,
+                        "avatarUpdatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    // Enforce verification gate for incomplete accounts; preserve grandfathered legacy users
+                    if (!wasProfileCompleted || prevGateEnforced) {
+                        payload["verificationGateEnforced"] = true
+                    }
+                    if (phoneChanged) {
+                        payload["phoneVerified"] = false
+                        payload["phoneVerifiedNumber"] = ""
+                        payload["phoneVerifiedAtMs"] = 0L
+                    }
+                    docRef.update(payload).await()
                 }
-                if (phoneChanged) {
-                    payload["phoneVerified"] = false
-                    payload["phoneVerifiedNumber"] = ""
-                    payload["phoneVerifiedAtMs"] = 0L
-                }
-                docRef.update(payload).await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            (t as? Exception)?.let { handleFirestoreError(it, OperationType.UPDATE, docPath) }
+            Result.failure(t)
         }
     }
 
@@ -374,18 +393,22 @@ class EmailScoutierRepository(
             val uid = requireUserId()
             val docRef = userDoc(uid)
             docPath = docRef.path
-            val payload = mapOf(
-                "emailVerified" to true,
-                "emailVerifiedAtMs" to System.currentTimeMillis(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            docRef.update(payload).await()
+            kotlinx.coroutines.withTimeout(15_000L) {
+                healOrCreateBaseUserSettingsDoc(uid)
+                val payload = mapOf(
+                    "emailVerified" to true,
+                    "emailVerifiedAtMs" to System.currentTimeMillis(),
+                    "emailVerificationPending" to false,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.update(payload).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            (t as? Exception)?.let { handleFirestoreError(it, OperationType.UPDATE, docPath) }
+            Result.failure(t)
         }
     }
 
@@ -396,20 +419,24 @@ class EmailScoutierRepository(
             val docRef = userDoc(uid)
             docPath = docRef.path
             val clean = e164Phone.trim().take(40)
-            val payload = mapOf(
-                "phoneNumber" to clean,
-                "phoneVerified" to true,
-                "phoneVerifiedNumber" to clean,
-                "phoneVerifiedAtMs" to System.currentTimeMillis(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            docRef.update(payload).await()
+            kotlinx.coroutines.withTimeout(15_000L) {
+                healOrCreateBaseUserSettingsDoc(uid)
+                val payload = mapOf(
+                    "phoneNumber" to clean,
+                    "phoneVerified" to true,
+                    "phoneVerifiedNumber" to clean,
+                    "phoneVerifiedAtMs" to System.currentTimeMillis(),
+                    "phoneVerificationPending" to false,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.update(payload).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            (t as? Exception)?.let { handleFirestoreError(it, OperationType.UPDATE, docPath) }
+            Result.failure(t)
         }
     }
 
@@ -420,20 +447,50 @@ class EmailScoutierRepository(
             val docRef = userDoc(uid)
             docPath = docRef.path
             val clean = e164Phone.trim().take(40)
-            val payload = mapOf(
-                "phoneNumber" to clean,
-                "phoneVerified" to false,
-                "phoneVerifiedNumber" to "",
-                "phoneVerifiedAtMs" to 0L,
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            docRef.update(payload).await()
+            kotlinx.coroutines.withTimeout(15_000L) {
+                healOrCreateBaseUserSettingsDoc(uid)
+                val payload = mapOf(
+                    "phoneNumber" to clean,
+                    "phoneVerified" to false,
+                    "phoneVerifiedNumber" to "",
+                    "phoneVerifiedAtMs" to 0L,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.update(payload).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            (t as? Exception)?.let { handleFirestoreError(it, OperationType.UPDATE, docPath) }
+            Result.failure(t)
+        }
+    }
+
+    suspend fun updateVerificationPendingFlags(
+        emailPending: Boolean? = null,
+        phonePending: Boolean? = null
+    ): Result<Unit> {
+        var docPath = "users/unauthenticated"
+        return try {
+            val uid = requireUserId()
+            val docRef = userDoc(uid)
+            docPath = docRef.path
+            kotlinx.coroutines.withTimeout(12_000L) {
+                healOrCreateBaseUserSettingsDoc(uid)
+                val updates = mutableMapOf<String, Any>(
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (emailPending != null) updates["emailVerificationPending"] = emailPending
+                if (phonePending != null) updates["phoneVerificationPending"] = phonePending
+                docRef.update(updates).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            (t as? Exception)?.let { handleFirestoreError(it, OperationType.UPDATE, docPath) }
+            Result.failure(t)
         }
     }
 
@@ -790,13 +847,15 @@ class EmailScoutierRepository(
             )
             docRef.set(payload).await()
             if (contact.listId.isNotBlank()) {
-                userDoc(uid).collection("contact_lists").document(contact.listId)
-                    .update(
-                        mapOf(
-                            "contactCount" to FieldValue.increment(1L),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    ).await()
+                runCatching {
+                    userDoc(uid).collection("contact_lists").document(contact.listId)
+                        .update(
+                            mapOf(
+                                "contactCount" to FieldValue.increment(1L),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -928,13 +987,15 @@ class EmailScoutierRepository(
                 batch.commit().await()
             }
             if (listId.isNotBlank() && inserted > 0) {
-                userDoc(uid).collection("contact_lists").document(listId)
-                    .update(
-                        mapOf(
-                            "contactCount" to FieldValue.increment(inserted.toLong()),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    ).await()
+                runCatching {
+                    userDoc(uid).collection("contact_lists").document(listId)
+                        .update(
+                            mapOf(
+                                "contactCount" to FieldValue.increment(inserted.toLong()),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                }
             }
             Result.success(inserted)
         } catch (e: CancellationException) {
@@ -1493,12 +1554,12 @@ class EmailScoutierRepository(
                     RedeemCodeManager.messageFor(RedeemValidationResult.NOT_FOUND)
                 FirebaseFirestoreException.Code.UNAVAILABLE ->
                     "Network unavailable. Check your connection and try again."
-                else -> e.localizedMessage ?: "Failed to redeem code. Please try again."
+                else -> com.example.util.AppErrorMapper.mapFirestoreError(e, "redeem code")
             }
             RedeemCodeOutcome.Failure(null, friendly)
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, codeRef.path)
-            RedeemCodeOutcome.Failure(null, e.localizedMessage ?: "Failed to redeem code. Please try again.")
+        } catch (t: Throwable) {
+            (t as? Exception)?.let { handleFirestoreError(it, OperationType.WRITE, codeRef.path) }
+            RedeemCodeOutcome.Failure(null, com.example.util.AppErrorMapper.mapFirestoreError(t, "redeem code"))
         }
     }
 

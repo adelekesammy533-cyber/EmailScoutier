@@ -88,6 +88,8 @@ fun SettingsScreen(
     onEditProfile: () -> Unit = {},
     isEmailVerified: Boolean = true,
     isPhoneVerified: Boolean = false,
+    isEmailVerificationPending: Boolean = false,
+    isPhoneVerificationPending: Boolean = false,
     onVerifyEmail: () -> Unit = {},
     onVerifyPhone: () -> Unit = {},
     onOpenSupport: () -> Unit = {},
@@ -219,12 +221,20 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         StatusPill(
-                            text = if (isEmailVerified) "Email Verified" else "Email Unverified",
+                            text = when {
+                                isEmailVerified -> "Email Verified"
+                                isEmailVerificationPending -> "Email Pending — Verify"
+                                else -> "Email Unverified"
+                            },
                             containerColor = if (isEmailVerified) EmeraldContainerLight else AmberContainerLight,
                             contentColor = if (isEmailVerified) EmeraldOnContainerLight else AmberOnContainerLight
                         )
                         StatusPill(
-                            text = if (isPhoneVerified) "Phone Verified" else "Phone Unverified",
+                            text = when {
+                                isPhoneVerified -> "Phone Verified"
+                                isPhoneVerificationPending -> "Phone Pending — Verify"
+                                else -> "Phone Unverified"
+                            },
                             containerColor = if (isPhoneVerified) EmeraldContainerLight else AmberContainerLight,
                             contentColor = if (isPhoneVerified) EmeraldOnContainerLight else AmberOnContainerLight
                         )

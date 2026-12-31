@@ -89,7 +89,7 @@ object GmailScopeSupport {
                 "Gmail permission request was declined. No changes were made — you can reconnect anytime to grant access."
             lower.contains("network") || lower.contains("timed out") ->
                 "Network error while contacting Google. Please check your connection and try again."
-            msg.isNotBlank() -> msg
+            msg.isNotBlank() -> com.example.util.AppErrorMapper.mapGmailError(rawBody = msg)
             else -> "Gmail authorization failed. Please try reconnecting."
         }
     }

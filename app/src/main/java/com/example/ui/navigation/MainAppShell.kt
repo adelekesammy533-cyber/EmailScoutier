@@ -188,12 +188,18 @@ fun MainAppShell(
     userEmail: String,
     authEmailVerified: Boolean = true,
     authPhoneNumber: String = "",
+    hasPendingEmailVerification: Boolean = false,
+    hasPendingPhoneVerification: Boolean = false,
+    pendingBannerDismissed: Boolean = false,
+    onDismissPendingBanner: () -> Unit = {},
     onEmailVerifiedInSettings: () -> Unit = {},
     onPhoneVerifiedInSettings: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = remember(context) {
+        runCatching { CredentialManager.create(context) }.getOrNull()
+    }
 
     var currentDestination by remember { mutableStateOf(AppDestination.DASHBOARD) }
     var selectedCampaignId by remember { mutableStateOf<String?>(null) }
@@ -644,17 +650,69 @@ fun MainAppShell(
                         }
                     }
 
-                    Box(
+                    Column(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
                             .background(MaterialTheme.colorScheme.background),
-                        contentAlignment = Alignment.TopCenter
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
+                        if ((hasPendingEmailVerification || hasPendingPhoneVerification) && !pendingBannerDismissed) {
+                            val pendingLabel = when {
+                                hasPendingEmailVerification && hasPendingPhoneVerification ->
+                                    "Email and phone verification are still pending."
+                                hasPendingEmailVerification ->
+                                    "Email verification is still pending."
+                                else ->
+                                    "Phone verification is still pending."
+                            }
+                            Surface(
+                                color = com.example.ui.theme.AmberContainerLight,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .widthIn(max = 1040.dp)
+                                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                                    .testTag("pending_verification_banner"),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = pendingLabel,
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = com.example.ui.theme.AmberOnContainerLight
+                                        )
+                                        Text(
+                                            text = "Complete verification anytime in Settings.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = com.example.ui.theme.AmberOnContainerLight
+                                        )
+                                    }
+                                    androidx.compose.material3.TextButton(
+                                        onClick = { currentDestination = AppDestination.SETTINGS },
+                                        modifier = Modifier.testTag("pending_banner_open_settings_btn")
+                                    ) {
+                                        Text("Settings", color = com.example.ui.theme.AmberOnContainerLight)
+                                    }
+                                    androidx.compose.material3.TextButton(
+                                        onClick = onDismissPendingBanner,
+                                        modifier = Modifier.testTag("pending_banner_dismiss_btn")
+                                    ) {
+                                        Text("Dismiss", color = com.example.ui.theme.AmberOnContainerLight)
+                                    }
+                                }
+                            }
+                        }
                         Box(
                             modifier = Modifier
                                 .widthIn(max = 1040.dp)
-                                .fillMaxSize()
+                                .weight(1f)
+                                .fillMaxWidth()
                         ) {
                             AnimatedContent(
                                 targetState = currentDestination,
@@ -780,7 +838,8 @@ fun MainAppShell(
                                             cachedInboxThreads = merged.distinctBy { it.latestMessageId.ifBlank { it.threadId } }
                                                 .sortedByDescending { it.timestampMs }
                                                 .take(200)
-                                        }
+                                        },
+                                        userId = currentUid
                                     )
 
                                     AppDestination.AI_ASSISTANT -> AiAssistantScreen(
@@ -880,7 +939,7 @@ fun MainAppShell(
                                                             val s = currentSettings
                                                             val backup = org.json.JSONObject().apply {
                                                                 put("app", "EmailScoutier")
-                                                                put("version", "2.2")
+                                                                put("version", com.example.BuildConfig.VERSION_NAME)
                                                                 put("themeMode", themeMode.name)
                                                                 put("dailyQuota", s?.dailySendQuota ?: 200L)
                                                                 put("intervalSec", s?.defaultSendIntervalSec ?: 15L)
@@ -1051,6 +1110,8 @@ fun MainAppShell(
                                                 (savedE164.isBlank() || storedE164 == savedE164)
                                             matchesAuth || matchesStored
                                         },
+                                        isEmailVerificationPending = hasPendingEmailVerification,
+                                        isPhoneVerificationPending = hasPendingPhoneVerification,
                                         onVerifyEmail = { showEmailVerifyDialog = true },
                                         onVerifyPhone = { showPhoneVerifyDialog = true },
                                         onOpenSupport = { navigateTo(AppDestination.CUSTOMER_SUPPORT) }

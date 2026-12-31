@@ -103,21 +103,23 @@ object GmailOAuthManager {
                 builder.setAccount(Account(cleanTarget, "com.google"))
             }
             val authContext = context.findActivity() ?: context
-            val result = Identity.getAuthorizationClient(authContext)
-                .authorize(builder.build())
-                .await()
+            val result = kotlinx.coroutines.withTimeout(20_000L) {
+                Identity.getAuthorizationClient(authContext)
+                    .authorize(builder.build())
+                    .await()
+            }
 
             if (result.hasResolution()) {
                 val pendingIntent = result.pendingIntent
                 if (pendingIntent != null) {
                     GmailAuthOutcome.ResolutionRequired(pendingIntent)
                 } else {
-                    GmailAuthOutcome.Failed("Google authorization consent dialog could not be created.")
+                    GmailAuthOutcome.Failed("Google authorization consent dialog could not be opened.")
                 }
             } else {
                 val token = result.accessToken
                 if (token.isNullOrBlank()) {
-                    GmailAuthOutcome.Failed("No Gmail OAuth access token returned by Google Play Services.")
+                    GmailAuthOutcome.Failed("No Gmail authorization token was returned. Please try again.")
                 } else {
                     val granted = result.grantedScopes.orEmpty()
                     val modifyGranted = GmailScopeSupport.hasModifyScope(granted)
@@ -130,9 +132,9 @@ object GmailOAuthManager {
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "Gmail OAuth authorization failed", e)
-            GmailAuthOutcome.Failed(formatOAuthFailureMessage(e.localizedMessage))
+        } catch (t: Throwable) {
+            Log.e(TAG, "Gmail OAuth authorization failed", t)
+            GmailAuthOutcome.Failed(com.example.util.AppErrorMapper.mapGmailError(error = t))
         }
     }
 
@@ -167,9 +169,9 @@ object GmailOAuthManager {
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to extract Gmail authorization result", e)
-            GmailAuthOutcome.Failed(formatOAuthFailureMessage(e.localizedMessage))
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to extract Gmail authorization result", t)
+            GmailAuthOutcome.Failed(com.example.util.AppErrorMapper.mapGmailError(error = t))
         }
     }
 
@@ -239,17 +241,21 @@ object GmailOAuthManager {
         grantedScopes: List<String> = emptyList(),
         hasModifyScope: Boolean = false
     ): GmailAuthOutcome {
-        val response = GmailApiClient.api.getProfile("Bearer $accessToken")
+        val response = kotlinx.coroutines.withTimeout(15_000L) {
+            GmailApiClient.api.getProfile("Bearer $accessToken")
+        }
         return if (response.isSuccessful) {
             val email = response.body()?.emailAddress.orEmpty()
             if (email.isBlank()) {
-                GmailAuthOutcome.Failed("Gmail profile API returned an empty email address.")
+                GmailAuthOutcome.Failed("Gmail profile lookup returned no email address.")
             } else {
                 var displayName = email.substringBefore("@")
                 var googleAccountId = ""
                 var photoUrl = ""
                 try {
-                    val userInfoResp = GmailApiClient.api.getGoogleUserInfo("Bearer $accessToken")
+                    val userInfoResp = kotlinx.coroutines.withTimeout(10_000L) {
+                        GmailApiClient.api.getGoogleUserInfo("Bearer $accessToken")
+                    }
                     if (userInfoResp.isSuccessful) {
                         userInfoResp.body()?.let { info ->
                             if (info.name.isNotBlank()) displayName = info.name
@@ -259,7 +265,7 @@ object GmailOAuthManager {
                     }
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                     // Best-effort profile enrichment; Gmail profile API already confirmed email
                 }
                 val expiry = if (existingExpiryMs > System.currentTimeMillis() + 60_000L) {
@@ -282,7 +288,10 @@ object GmailOAuthManager {
         } else {
             val errBody = response.errorBody()?.string()?.take(250).orEmpty()
             GmailAuthOutcome.Failed(
-                "Gmail API returned HTTP ${response.code()}: ${errBody.ifBlank { response.message() }}"
+                com.example.util.AppErrorMapper.mapGmailError(
+                    httpCode = response.code(),
+                    rawBody = errBody.ifBlank { response.message() }
+                )
             )
         }
     }

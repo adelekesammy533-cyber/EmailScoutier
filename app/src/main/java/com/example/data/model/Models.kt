@@ -117,9 +117,11 @@ data class UserSettings(
     val verificationGateEnforced: Boolean = false,
     val emailVerified: Boolean = false,
     val emailVerifiedAtMs: Long = 0L,
+    val emailVerificationPending: Boolean = false,
     val phoneVerified: Boolean = false,
     val phoneVerifiedNumber: String = "",
     val phoneVerifiedAtMs: Long = 0L,
+    val phoneVerificationPending: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

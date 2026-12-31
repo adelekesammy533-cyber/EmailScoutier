@@ -69,9 +69,11 @@ service cloud.firestore {
         isOptionalBool(data, 'verificationGateEnforced') &&
         isOptionalBool(data, 'emailVerified') &&
         isOptionalInt(data, 'emailVerifiedAtMs', 0) &&
+        isOptionalBool(data, 'emailVerificationPending') &&
         isOptionalBool(data, 'phoneVerified') &&
         isOptionalString(data, 'phoneVerifiedNumber', 40) &&
         isOptionalInt(data, 'phoneVerifiedAtMs', 0) &&
+        isOptionalBool(data, 'phoneVerificationPending') &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -186,13 +188,13 @@ service cloud.firestore {
       allow list: if isOwner(userId);
       allow create: if isOwner(userId) && isValidId(userId) &&
         incoming().keys().hasAll(['userId', 'displayName', 'email', 'dailySendQuota', 'defaultSendIntervalSec', 'notifyCampaignStart', 'notifyCampaignComplete', 'notifyCampaignError', 'notifyGmailAuth', 'unsubscribeFooterEnabled', 'unsubscribeFooterText', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'dailySendQuota', 'defaultSendIntervalSec', 'notifyCampaignStart', 'notifyCampaignComplete', 'notifyCampaignError', 'notifyGmailAuth', 'unsubscribeFooterEnabled', 'unsubscribeFooterText', 'profileCompleted', 'phoneNumber', 'country', 'city', 'businessRole', 'website', 'avatarType', 'avatarValue', 'avatarUpdatedAtMs', 'verificationGateEnforced', 'emailVerified', 'emailVerifiedAtMs', 'phoneVerified', 'phoneVerifiedNumber', 'phoneVerifiedAtMs', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'dailySendQuota', 'defaultSendIntervalSec', 'notifyCampaignStart', 'notifyCampaignComplete', 'notifyCampaignError', 'notifyGmailAuth', 'unsubscribeFooterEnabled', 'unsubscribeFooterText', 'profileCompleted', 'phoneNumber', 'country', 'city', 'businessRole', 'website', 'avatarType', 'avatarValue', 'avatarUpdatedAtMs', 'verificationGateEnforced', 'emailVerified', 'emailVerifiedAtMs', 'emailVerificationPending', 'phoneVerified', 'phoneVerifiedNumber', 'phoneVerifiedAtMs', 'phoneVerificationPending', 'createdAt', 'updatedAt']) &&
         isValidUserSettings(incoming(), userId);
       allow update: if isOwner(userId) && isValidId(userId) &&
         isValidUserSettings(incoming(), userId) &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'dailySendQuota', 'defaultSendIntervalSec', 'notifyCampaignStart', 'notifyCampaignComplete', 'notifyCampaignError', 'notifyGmailAuth', 'unsubscribeFooterEnabled', 'unsubscribeFooterText', 'profileCompleted', 'phoneNumber', 'country', 'city', 'businessRole', 'website', 'avatarType', 'avatarValue', 'avatarUpdatedAtMs', 'verificationGateEnforced', 'emailVerified', 'emailVerifiedAtMs', 'phoneVerified', 'phoneVerifiedNumber', 'phoneVerifiedAtMs', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'dailySendQuota', 'defaultSendIntervalSec', 'notifyCampaignStart', 'notifyCampaignComplete', 'notifyCampaignError', 'notifyGmailAuth', 'unsubscribeFooterEnabled', 'unsubscribeFooterText', 'profileCompleted', 'phoneNumber', 'country', 'city', 'businessRole', 'website', 'avatarType', 'avatarValue', 'avatarUpdatedAtMs', 'verificationGateEnforced', 'emailVerified', 'emailVerifiedAtMs', 'emailVerificationPending', 'phoneVerified', 'phoneVerifiedNumber', 'phoneVerifiedAtMs', 'phoneVerificationPending', 'updatedAt']);
       allow delete: if false;
 
       match /gmail_accounts/{accountId} {

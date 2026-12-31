@@ -70,14 +70,17 @@ object FirebaseInitializer {
             } else {
                 FirebaseInitVerification(true, pid, aid, databaseId, null)
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "Firebase initialization failed", e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Firebase initialization failed", t)
             FirebaseInitVerification(
                 initialized = false,
                 projectId = "",
                 applicationId = "",
                 databaseId = databaseId,
-                errorMessage = e.localizedMessage ?: "Firebase initialization failed"
+                errorMessage = com.example.util.AppErrorMapper.sanitizeUserMessage(
+                    t.localizedMessage ?: t.message,
+                    fallback = "App cloud services are starting in degraded mode."
+                )
             )
         }
     }

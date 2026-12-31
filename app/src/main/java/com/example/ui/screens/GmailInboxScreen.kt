@@ -52,6 +52,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.local.DashboardHistoryPrefs
 import com.example.data.model.Campaign
 import com.example.data.model.CampaignLog
 import com.example.data.model.GmailAccount
@@ -79,6 +80,7 @@ import com.example.ui.theme.CobaltContainerLight
 import com.example.ui.theme.CobaltOnContainerLight
 import com.example.ui.theme.EmeraldContainerLight
 import com.example.ui.theme.EmeraldOnContainerLight
+import com.example.util.AppErrorMapper
 import com.example.worker.StorePersonalizer
 import kotlinx.coroutines.launch
 
@@ -94,10 +96,12 @@ fun GmailInboxScreen(
     initialThreadToOpen: InboxThreadItem? = null,
     onConsumeInitialThread: () -> Unit = {},
     onThreadsLoaded: (List<InboxThreadItem>) -> Unit = {},
+    userId: String = "",
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val historyPrefs = remember(context) { DashboardHistoryPrefs(context.applicationContext) }
     val connectedAccounts = remember(accountsState) {
         (accountsState as? UiState.Success)?.data
             ?.filter { it.accountStatus == GmailAccountStatus.CONNECTED }
@@ -148,11 +152,16 @@ fun GmailInboxScreen(
         } else {
             emptyList()
         }
+        val cachedThreads = if (userId.isNotBlank() && query.isBlank()) {
+            historyPrefs.getCachedInboxThreads(userId, account.email, tab.name)
+        } else {
+            emptyList()
+        }
         if (token.isNullOrBlank()) {
             isLoadingThreads = false
             if ((tab == GmailFolderTab.SENT || tab == GmailFolderTab.ALL) && localLogs.isNotEmpty()) {
                 val merged = GmailApiClient.mergeAndDedupeSentItems(
-                    gmailThreads = emptyList(),
+                    gmailThreads = cachedThreads,
                     campaignLogs = localLogs,
                     campaignNamesById = campaignNamesById,
                     campaignSubjectsById = campaignSubjectsById,
@@ -161,7 +170,11 @@ fun GmailInboxScreen(
                 )
                 threads = merged
                 onThreadsLoaded(merged)
-                loadError = "Showing local campaign sent logs only — reconnect ${account.email} to sync Gmail."
+                loadError = "Showing local and cached sent items — reconnect ${account.email} to sync live Gmail."
+            } else if (cachedThreads.isNotEmpty()) {
+                threads = cachedThreads
+                onThreadsLoaded(cachedThreads)
+                loadError = "Showing cached messages offline — reconnect ${account.email} to refresh."
             } else {
                 threads = emptyList()
                 loadError = "Reconnect ${account.email} in Gmail Accounts to load messages."
@@ -191,15 +204,19 @@ fun GmailInboxScreen(
             }
             threads = finalItems
             onThreadsLoaded(finalItems)
+            if (query.isBlank() && userId.isNotBlank()) {
+                historyPrefs.saveCachedInboxThreads(userId, account.email, tab.name, finalItems)
+            }
             if (tab == GmailFolderTab.INBOX) {
                 val unread = gmailLoaded.count { it.isUnread }
                 val replies = gmailLoaded.count { it.messageCount > 1 }
                 onRepliesStatsSynced(unread, replies)
             }
         } else {
-            if ((tab == GmailFolderTab.SENT || tab == GmailFolderTab.ALL) && localLogs.isNotEmpty()) {
+            val friendlyErr = AppErrorMapper.mapGmailError(error = res.exceptionOrNull())
+            if ((tab == GmailFolderTab.SENT || tab == GmailFolderTab.ALL) && (localLogs.isNotEmpty() || cachedThreads.isNotEmpty())) {
                 val merged = GmailApiClient.mergeAndDedupeSentItems(
-                    gmailThreads = emptyList(),
+                    gmailThreads = cachedThreads,
                     campaignLogs = localLogs,
                     campaignNamesById = campaignNamesById,
                     campaignSubjectsById = campaignSubjectsById,
@@ -208,8 +225,14 @@ fun GmailInboxScreen(
                 )
                 threads = merged
                 onThreadsLoaded(merged)
+                loadError = "$friendlyErr Showing cached messages."
+            } else if (cachedThreads.isNotEmpty()) {
+                threads = cachedThreads
+                onThreadsLoaded(cachedThreads)
+                loadError = "$friendlyErr Showing cached messages."
+            } else {
+                loadError = friendlyErr
             }
-            loadError = res.exceptionOrNull()?.localizedMessage ?: "Failed to load Gmail messages."
         }
     }
 
@@ -280,7 +303,7 @@ fun GmailInboxScreen(
                 if (res.isSuccess) {
                     threadMessages = res.getOrDefault(emptyList())
                 } else {
-                    onNotify(res.exceptionOrNull()?.localizedMessage ?: "Could not open thread.")
+                    onNotify(AppErrorMapper.mapGmailError(error = res.exceptionOrNull()))
                 }
             }
         }

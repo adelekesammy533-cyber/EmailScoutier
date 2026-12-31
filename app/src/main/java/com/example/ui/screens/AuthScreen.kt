@@ -104,7 +104,9 @@ fun AuthScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isDark = LocalIsDarkTheme.current
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = remember(context) {
+        runCatching { CredentialManager.create(context) }.getOrNull()
+    }
     val historyPrefs = remember(context) { DashboardHistoryPrefs(context.applicationContext) }
 
     var authMode by remember { mutableStateOf(AuthMode.LOGIN) }
@@ -124,10 +126,12 @@ fun AuthScreen(
     var activeInfoPage by remember { mutableStateOf<PublicInfoPage?>(null) }
 
     LaunchedEffect(historyPrefs) {
-        val (savedRemember, savedEmail) = historyPrefs.observeRememberedAuth().first()
-        rememberMe = savedRemember
-        if (savedRemember && savedEmail.isNotBlank() && email.isBlank()) {
-            email = savedEmail
+        val saved = runCatching { historyPrefs.observeRememberedAuth().first() }.getOrNull()
+        if (saved != null) {
+            rememberMe = saved.first
+            if (saved.first && saved.second.isNotBlank() && email.isBlank()) {
+                email = saved.second
+            }
         }
     }
 
@@ -174,7 +178,14 @@ fun AuthScreen(
             }
             val onFail: (String) -> Unit = { msg ->
                 isLoading = false
-                errorMessage = msg
+                errorMessage = com.example.util.AppErrorMapper.sanitizeUserMessage(
+                    msg,
+                    fallback = if (authMode == AuthMode.SIGN_UP) {
+                        "Unable to create account right now. Please try again."
+                    } else {
+                        "Unable to sign in right now. Please try again."
+                    }
+                )
             }
             if (authMode == AuthMode.LOGIN) {
                 signInWithEmail(cleanEmail, password, onDone, onFail, scope)
@@ -618,6 +629,34 @@ fun AuthScreen(
                 Text(
                     text = "Continue with Google",
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (authMode == AuthMode.LOGIN) "New to EmailScoutier?" else "Already have an account?",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            TextButton(
+                onClick = {
+                    authMode = if (authMode == AuthMode.LOGIN) AuthMode.SIGN_UP else AuthMode.LOGIN
+                    errorMessage = null
+                    infoMessage = null
+                },
+                enabled = !isLoading && !isGoogleLoading,
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("auth_switch_mode_link")
+            ) {
+                Text(
+                    text = if (authMode == AuthMode.LOGIN) "Create one" else "Log In",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                 )
             }
         }

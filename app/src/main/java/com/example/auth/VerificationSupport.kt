@@ -35,9 +35,16 @@ data class VerificationGateDecision(
     val emailVerified: Boolean,
     val profileComplete: Boolean,
     val phoneVerified: Boolean,
-    val isLegacyGrandfathered: Boolean
+    val isLegacyGrandfathered: Boolean,
+    val emailVerificationPending: Boolean = false,
+    val phoneVerificationPending: Boolean = false
 ) {
     val canEnterApp: Boolean get() = step == VerificationGateStep.READY
+    val hasPendingVerification: Boolean
+        get() = !isLegacyGrandfathered && (
+            (emailVerificationPending && !emailVerified) ||
+                (phoneVerificationPending && !phoneVerified)
+            )
 }
 
 /**
@@ -274,8 +281,10 @@ object VerificationSupport {
                     "That verification code is invalid. Please double-check and try again."
                 "already" in msgLower && "in use" in msgLower ->
                     "This phone number is already linked to another account."
-                !fallbackMessage.isNullOrBlank() -> fallbackMessage
-                else -> "Verification failed. Please check your details and try again."
+                else -> com.example.util.AppErrorMapper.mapVerificationError(
+                    errorCode = errorCode,
+                    rawMessage = fallbackMessage
+                )
             }
         }
     }
@@ -326,7 +335,9 @@ object VerificationGate {
     fun evaluate(
         settings: UserSettings?,
         authEmailVerified: Boolean,
-        authPhoneNumber: String?
+        authPhoneNumber: String?,
+        emailVerificationPending: Boolean = false,
+        phoneVerificationPending: Boolean = false
     ): VerificationGateDecision {
         val profileComplete = ProfileValidator.isProfileComplete(settings)
         val isLegacyGrandfathered = settings != null &&
@@ -356,11 +367,16 @@ object VerificationGate {
         val phoneVerified = phoneMatchesAuth || phoneMatchesStored
         val emailVerified = authEmailVerified
 
+        val effectiveEmailPending = !emailVerified &&
+            (emailVerificationPending || settings?.emailVerificationPending == true)
+        val effectivePhonePending = !phoneVerified &&
+            (phoneVerificationPending || settings?.phoneVerificationPending == true)
+
         val step = when {
             isLegacyGrandfathered -> VerificationGateStep.READY
-            !emailVerified -> VerificationGateStep.EMAIL_VERIFICATION
+            !emailVerified && !effectiveEmailPending -> VerificationGateStep.EMAIL_VERIFICATION
             !profileComplete -> VerificationGateStep.PROFILE_COMPLETION
-            !phoneVerified -> VerificationGateStep.PHONE_VERIFICATION
+            !phoneVerified && !effectivePhonePending -> VerificationGateStep.PHONE_VERIFICATION
             else -> VerificationGateStep.READY
         }
 
@@ -369,7 +385,9 @@ object VerificationGate {
             emailVerified = emailVerified,
             profileComplete = profileComplete,
             phoneVerified = phoneVerified,
-            isLegacyGrandfathered = isLegacyGrandfathered
+            isLegacyGrandfathered = isLegacyGrandfathered,
+            emailVerificationPending = effectiveEmailPending,
+            phoneVerificationPending = effectivePhonePending
         )
     }
 }

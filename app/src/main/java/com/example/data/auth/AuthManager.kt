@@ -58,7 +58,7 @@ fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
 
 fun attemptAutoSignIn(
     context: Context,
-    credentialManager: CredentialManager,
+    credentialManager: CredentialManager?,
     onAuthSuccess: () -> Unit,
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope
@@ -67,13 +67,17 @@ fun attemptAutoSignIn(
         onAuthSuccess()
         return
     }
+    if (credentialManager == null) {
+        onUnauthenticated()
+        return
+    }
     val activity = context.findActivity() ?: run {
         onUnauthenticated()
         return
     }
     val clientId = try {
         context.getString(R.string.default_web_client_id)
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         onUnauthenticated()
         return
     }
@@ -87,17 +91,19 @@ fun attemptAutoSignIn(
         .build()
     scope.launch {
         try {
-            val cred = credentialManager.getCredential(activity, request).credential
-            if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
-                onAuthSuccess()
-            } else {
-                onUnauthenticated()
+            kotlinx.coroutines.withTimeout(12_000L) {
+                val cred = credentialManager.getCredential(activity, request).credential
+                if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                    val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                    Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                    onAuthSuccess()
+                } else {
+                    onUnauthenticated()
+                }
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             onUnauthenticated()
         }
     }
@@ -105,20 +111,24 @@ fun attemptAutoSignIn(
 
 fun onGoogleSignInClicked(
     context: Context,
-    credentialManager: CredentialManager,
+    credentialManager: CredentialManager?,
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {}
 ) {
+    if (credentialManager == null) {
+        onAuthError("Google Sign-In is unavailable on this device. Please sign in with email and password.")
+        return
+    }
     val activity = context.findActivity() ?: run {
-        onAuthError("Unable to launch Google Sign-In without an Activity context")
+        onAuthError("Unable to launch Google Sign-In right now. Please try again.")
         return
     }
     val clientId = try {
         context.getString(R.string.default_web_client_id)
-    } catch (_: Exception) {
-        onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
+    } catch (_: Throwable) {
+        onAuthError("Google Sign-In is not configured for this build. Use email and password instead.")
         return
     }
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
@@ -127,91 +137,33 @@ fun onGoogleSignInClicked(
         .build()
     scope.launch {
         try {
-            val cred = credentialManager.getCredential(activity, request).credential
-            if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
-                onAuthSuccess()
-            } else {
-                onAuthError("Unexpected credential type received")
+            kotlinx.coroutines.withTimeout(30_000L) {
+                val cred = credentialManager.getCredential(activity, request).credential
+                if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                    val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                    Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                    onAuthSuccess()
+                } else {
+                    onAuthError("Could not complete Google Sign-In. Please try again or use email and password.")
+                }
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
+            Log.w("Auth", "Google Sign-In flow cancelled or dismissed", e)
             onAuthCancelled()
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(friendlyAuthError(e))
+        } catch (t: Throwable) {
+            Log.e("Auth", "Google Sign-In failed", t)
+            onAuthError(friendlyAuthError(t))
         }
     }
 }
 
-fun friendlyAuthError(error: Throwable): String {
-    return when (error) {
-        is FirebaseNetworkException ->
-            "No internet connection. Please check your network and try again."
-        is FirebaseAuthUserCollisionException ->
-            "An account already exists with this email. Try logging in or using Google Sign-In."
-        is FirebaseAuthWeakPasswordException ->
-            "Password is too weak. Use at least 6 characters with a mix of letters and numbers."
-        is FirebaseAuthInvalidUserException ->
-            "No account found for this email address. Try signing up instead."
-        is FirebaseAuthInvalidCredentialsException -> when (error.errorCode) {
-            "ERROR_INVALID_EMAIL" ->
-                "Please enter a valid email address."
-            "ERROR_WRONG_PASSWORD" ->
-                "Incorrect password. Please try again or tap Forgot password."
-            else ->
-                "Incorrect email or password. Please double-check your details and try again."
-        }
-        is FirebaseAuthException -> friendlyAuthErrorForCode(error.errorCode, error.localizedMessage)
-        else -> {
-            val msg = error.localizedMessage.orEmpty()
-            when {
-                msg.contains("network", ignoreCase = true) ||
-                    msg.contains("unable to resolve host", ignoreCase = true) ||
-                    msg.contains("timed out", ignoreCase = true) ->
-                    "No internet connection. Please check your network and try again."
-                msg.contains("EMAIL_EXISTS", ignoreCase = true) || msg.contains("already in use", ignoreCase = true) ->
-                    "An account already exists with this email. Try logging in instead."
-                msg.contains("EMAIL_NOT_FOUND", ignoreCase = true) || msg.contains("no user record", ignoreCase = true) ->
-                    "No account found for this email address. Try signing up instead."
-                msg.contains("WEAK_PASSWORD", ignoreCase = true) ->
-                    "Password is too weak. Use at least 6 characters."
-                msg.contains("INVALID_LOGIN_CREDENTIALS", ignoreCase = true) ||
-                    msg.contains("credential", ignoreCase = true) ||
-                    msg.contains("password", ignoreCase = true) ->
-                    "Incorrect email or password. Please double-check your details and try again."
-                else -> msg.ifBlank { "Authentication failed. Please try again." }
-            }
-        }
-    }
-}
+fun friendlyAuthError(error: Throwable, isSignUp: Boolean = false): String =
+    com.example.util.AppErrorMapper.mapAuthError(error, isSignUp = isSignUp)
 
-fun friendlyAuthErrorForCode(errorCode: String, fallbackMessage: String? = null): String {
-    return when (errorCode) {
-        "ERROR_EMAIL_ALREADY_IN_USE" ->
-            "An account already exists with this email. Try logging in or using Continue with Google."
-        "ERROR_WEAK_PASSWORD" ->
-            "Password is too weak. Use at least 6 characters with a mix of letters and numbers."
-        "ERROR_USER_NOT_FOUND" ->
-            "No account found for this email address. Try signing up instead."
-        "ERROR_WRONG_PASSWORD", "ERROR_INVALID_CREDENTIAL" ->
-            "Incorrect email or password. Please double-check your details and try again."
-        "ERROR_OPERATION_NOT_ALLOWED" ->
-            "Email/Password sign-in is not enabled in Firebase Console. Enable it under Authentication → Sign-in method, or use Continue with Google."
-        "ERROR_TOO_MANY_REQUESTS" ->
-            "Too many attempts. Please wait a minute and try again."
-        "ERROR_USER_DISABLED" ->
-            "This account has been disabled. Contact support at samueladeleke533@gmail.com."
-        "ERROR_INVALID_EMAIL" ->
-            "Please enter a valid email address."
-        "ERROR_NETWORK_REQUEST_FAILED" ->
-            "No internet connection. Please check your network and try again."
-        else -> fallbackMessage?.takeIf { it.isNotBlank() } ?: "Authentication failed. Please try again."
-    }
-}
+fun friendlyAuthErrorForCode(errorCode: String, fallbackMessage: String? = null): String =
+    com.example.util.AppErrorMapper.mapAuthMessage(errorCode, fallbackMessage)
 
 fun signInWithEmail(
     email: String,
@@ -223,13 +175,15 @@ fun signInWithEmail(
     val cleanEmail = email.trim()
     scope.launch {
         try {
-            Firebase.auth.signInWithEmailAndPassword(cleanEmail, password).await()
+            kotlinx.coroutines.withTimeout(20_000L) {
+                Firebase.auth.signInWithEmailAndPassword(cleanEmail, password).await()
+            }
             onAuthSuccess()
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            Log.w("Auth", "Email sign-in failed", e)
-            onAuthError(friendlyAuthError(e))
+        } catch (t: Throwable) {
+            Log.w("Auth", "Email sign-in failed", t)
+            onAuthError(friendlyAuthError(t, isSignUp = false))
         }
     }
 }
@@ -246,22 +200,36 @@ fun signUpWithEmail(
     val cleanEmail = email.trim()
     scope.launch {
         try {
-            val result = Firebase.auth.createUserWithEmailAndPassword(cleanEmail, password).await()
+            val result = kotlinx.coroutines.withTimeout(25_000L) {
+                Firebase.auth.createUserWithEmailAndPassword(cleanEmail, password).await()
+            }
             if (cleanName.isNotBlank()) {
                 val updates = UserProfileChangeRequest.Builder()
                     .setDisplayName(cleanName)
                     .build()
-                runCatching { result.user?.updateProfile(updates)?.await() }
+                runCatching {
+                    kotlinx.coroutines.withTimeout(8_000L) {
+                        result.user?.updateProfile(updates)?.await()
+                    }
+                }
             }
             // Send email verification link right after sign-up (best effort; user can resend anytime)
-            runCatching { result.user?.sendEmailVerification()?.await() }
-            runCatching { result.user?.reload()?.await() }
+            runCatching {
+                kotlinx.coroutines.withTimeout(8_000L) {
+                    result.user?.sendEmailVerification()?.await()
+                }
+            }
+            runCatching {
+                kotlinx.coroutines.withTimeout(5_000L) {
+                    result.user?.reload()?.await()
+                }
+            }
             onAuthSuccess()
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            Log.w("Auth", "Email sign-up failed", e)
-            onAuthError(friendlyAuthError(e))
+        } catch (t: Throwable) {
+            Log.w("Auth", "Email sign-up failed", t)
+            onAuthError(friendlyAuthError(t, isSignUp = true))
         }
     }
 }
@@ -275,27 +243,21 @@ fun sendPasswordReset(
     val cleanEmail = email.trim()
     scope.launch {
         try {
-            Firebase.auth.sendPasswordResetEmail(cleanEmail).await()
+            kotlinx.coroutines.withTimeout(20_000L) {
+                Firebase.auth.sendPasswordResetEmail(cleanEmail).await()
+            }
             onSuccess("Password reset link sent to $cleanEmail. Check your inbox and spam folder.")
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            Log.w("Auth", "Password reset failed", e)
-            onError(friendlyAuthError(e))
+        } catch (t: Throwable) {
+            Log.w("Auth", "Password reset failed", t)
+            onError(friendlyAuthError(t, isSignUp = false))
         }
     }
 }
 
-fun friendlyVerificationError(error: Throwable): String {
-    return when (error) {
-        is FirebaseNetworkException ->
-            VerificationSupport.friendlyVerificationErrorForCode("ERROR_NETWORK_REQUEST_FAILED")
-        is FirebaseAuthException ->
-            VerificationSupport.friendlyVerificationErrorForCode(error.errorCode, error.localizedMessage)
-        else ->
-            VerificationSupport.friendlyVerificationErrorForCode(null, error.localizedMessage)
-    }
-}
+fun friendlyVerificationError(error: Throwable): String =
+    com.example.util.AppErrorMapper.mapVerificationError(error = error)
 
 fun sendEmailVerificationLink(
     onSuccess: (String) -> Unit,
@@ -309,19 +271,21 @@ fun sendEmailVerificationLink(
     }
     scope.launch {
         try {
-            runCatching { user.reload().await() }
-            if (user.isEmailVerified) {
-                onSuccess("Your email is already verified.")
-                return@launch
+            kotlinx.coroutines.withTimeout(20_000L) {
+                runCatching { user.reload().await() }
+                if (user.isEmailVerified) {
+                    onSuccess("Your email is already verified.")
+                    return@withTimeout
+                }
+                user.sendEmailVerification().await()
+                val emailLabel = user.email.orEmpty().ifBlank { "your email address" }
+                onSuccess("Verification email sent to $emailLabel. Open the link (or paste the code/link below), then tap Check again.")
             }
-            user.sendEmailVerification().await()
-            val emailLabel = user.email.orEmpty().ifBlank { "your email address" }
-            onSuccess("Verification email sent to $emailLabel. Open the link (or paste the code/link below), then tap Check again.")
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            Log.w("AuthVerify", "Failed to send verification email")
-            onError(friendlyVerificationError(e))
+        } catch (t: Throwable) {
+            Log.w("AuthVerify", "Failed to send verification email", t)
+            onError(friendlyVerificationError(t))
         }
     }
 }
@@ -337,15 +301,17 @@ fun reloadAndCheckEmailVerified(
     }
     scope.launch {
         try {
-            user.reload().await()
+            kotlinx.coroutines.withTimeout(15_000L) {
+                user.reload().await()
+            }
             val fresh = Firebase.auth.currentUser
             val verified = fresh?.isEmailVerified == true
             onResult(verified, null)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            Log.w("AuthVerify", "Failed to reload email verification status")
-            onResult(false, friendlyVerificationError(e))
+        } catch (t: Throwable) {
+            Log.w("AuthVerify", "Failed to reload email verification status", t)
+            onResult(false, friendlyVerificationError(t))
         }
     }
 }
@@ -363,8 +329,10 @@ fun applyEmailVerificationCode(
     }
     scope.launch {
         try {
-            Firebase.auth.applyActionCode(actionCode).await()
-            runCatching { Firebase.auth.currentUser?.reload()?.await() }
+            kotlinx.coroutines.withTimeout(15_000L) {
+                Firebase.auth.applyActionCode(actionCode).await()
+                runCatching { Firebase.auth.currentUser?.reload()?.await() }
+            }
             if (Firebase.auth.currentUser?.isEmailVerified == true) {
                 onVerified()
             } else {
@@ -372,9 +340,9 @@ fun applyEmailVerificationCode(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            Log.w("AuthVerify", "Failed to apply email action code")
-            onError(friendlyVerificationError(e))
+        } catch (t: Throwable) {
+            Log.w("AuthVerify", "Failed to apply email action code", t)
+            onError(friendlyVerificationError(t))
         }
     }
 }
@@ -408,9 +376,10 @@ fun startPhoneVerification(
 
         override fun onVerificationFailed(e: FirebaseException) {
             val code = (e as? FirebaseAuthException)?.errorCode
-            val isSetup = VerificationSupport.isPhoneConfigMissingError(code, e.localizedMessage)
-            Log.w("AuthVerify", "Phone verification failed (setupMissing=$isSetup)")
-            onError(friendlyVerificationError(e), isSetup)
+            val isExternal = VerificationSupport.isPhoneConfigMissingError(code, e.localizedMessage) ||
+                com.example.util.AppErrorMapper.isExternalVerificationFailure(code, e.localizedMessage, e)
+            Log.w("AuthVerify", "Phone verification failed (externalOrSetup=$isExternal)")
+            onError(friendlyVerificationError(e), isExternal)
         }
 
         override fun onCodeSent(
@@ -430,11 +399,12 @@ fun startPhoneVerification(
             builder.setForceResendingToken(resendingToken)
         }
         PhoneAuthProvider.verifyPhoneNumber(builder.build())
-    } catch (e: Exception) {
-        val code = (e as? FirebaseAuthException)?.errorCode
-        val isSetup = VerificationSupport.isPhoneConfigMissingError(code, e.localizedMessage)
-        Log.w("AuthVerify", "Phone verification launch failed (setupMissing=$isSetup)")
-        onError(friendlyVerificationError(e), isSetup)
+    } catch (t: Throwable) {
+        val code = (t as? FirebaseAuthException)?.errorCode
+        val isExternal = VerificationSupport.isPhoneConfigMissingError(code, t.localizedMessage) ||
+            com.example.util.AppErrorMapper.isExternalVerificationFailure(code, t.localizedMessage, t)
+        Log.w("AuthVerify", "Phone verification launch failed (externalOrSetup=$isExternal)", t)
+        onError(friendlyVerificationError(t), isExternal)
     }
 }
 
@@ -457,30 +427,37 @@ fun linkOrUpdatePhoneCredential(
     }
     scope.launch {
         try {
-            val linkedPhone = try {
-                val res = user.linkWithCredential(credential).await()
-                res.user?.phoneNumber
-            } catch (e: FirebaseAuthException) {
-                if (e.errorCode == "ERROR_PROVIDER_ALREADY_LINKED") {
-                    user.updatePhoneNumber(credential).await()
-                    runCatching { user.reload().await() }
-                    Firebase.auth.currentUser?.phoneNumber
-                } else {
-                    throw e
+            val linkedPhone = kotlinx.coroutines.withTimeout(20_000L) {
+                try {
+                    val res = user.linkWithCredential(credential).await()
+                    res.user?.phoneNumber
+                } catch (e: FirebaseAuthException) {
+                    if (e.errorCode == "ERROR_PROVIDER_ALREADY_LINKED") {
+                        user.updatePhoneNumber(credential).await()
+                        runCatching { user.reload().await() }
+                        Firebase.auth.currentUser?.phoneNumber
+                    } else {
+                        throw e
+                    }
                 }
             }
-            runCatching { Firebase.auth.currentUser?.reload()?.await() }
+            runCatching {
+                kotlinx.coroutines.withTimeout(5_000L) {
+                    Firebase.auth.currentUser?.reload()?.await()
+                }
+            }
             val finalPhone = linkedPhone?.takeIf { it.isNotBlank() }
                 ?: Firebase.auth.currentUser?.phoneNumber?.takeIf { it.isNotBlank() }
                 ?: expectedE164Phone
             onSuccess(finalPhone)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            val code = (e as? FirebaseAuthException)?.errorCode
-            val isSetup = VerificationSupport.isPhoneConfigMissingError(code, e.localizedMessage)
-            Log.w("AuthVerify", "Phone credential link failed (setupMissing=$isSetup)")
-            onError(friendlyVerificationError(e), isSetup)
+        } catch (t: Throwable) {
+            val code = (t as? FirebaseAuthException)?.errorCode
+            val isExternal = VerificationSupport.isPhoneConfigMissingError(code, t.localizedMessage) ||
+                com.example.util.AppErrorMapper.isExternalVerificationFailure(code, t.localizedMessage, t)
+            Log.w("AuthVerify", "Phone credential link failed (externalOrSetup=$isExternal)", t)
+            onError(friendlyVerificationError(t), isExternal)
         }
     }
 }
@@ -503,18 +480,18 @@ fun verifyPhoneOtpAndLink(
 }
 
 fun signOut(
-    credentialManager: CredentialManager,
+    credentialManager: CredentialManager?,
     scope: CoroutineScope,
     onSignOutComplete: () -> Unit = {}
 ) {
     scope.launch {
         withContext(NonCancellable) {
             try {
-                credentialManager.clearCredentialState(ClearCredentialStateRequest())
-            } catch (e: Exception) {
-                Log.w("Auth", "Failed to clear credential state: ${e.message}")
+                credentialManager?.clearCredentialState(ClearCredentialStateRequest())
+            } catch (t: Throwable) {
+                Log.w("Auth", "Failed to clear credential state", t)
             } finally {
-                Firebase.auth.signOut()
+                runCatching { Firebase.auth.signOut() }
                 onSignOutComplete()
             }
         }

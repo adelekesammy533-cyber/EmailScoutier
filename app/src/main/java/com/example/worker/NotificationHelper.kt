@@ -19,36 +19,40 @@ object NotificationHelper {
     const val CHANNEL_ALERTS = "emailscoutier_alerts"
 
     fun ensureChannels(context: Context) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val campaignChannel = NotificationChannel(
-                CHANNEL_CAMPAIGNS,
-                "Campaign Execution",
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = "Live campaign starts, completions, and progress updates."
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+                val campaignChannel = NotificationChannel(
+                    CHANNEL_CAMPAIGNS,
+                    "Campaign Execution",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Live campaign starts, completions, and progress updates."
+                }
+                val alertChannel = NotificationChannel(
+                    CHANNEL_ALERTS,
+                    "Account & Auth Alerts",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Gmail authorization expirations, sending limits, and failures."
+                }
+                manager.createNotificationChannel(campaignChannel)
+                manager.createNotificationChannel(alertChannel)
             }
-            val alertChannel = NotificationChannel(
-                CHANNEL_ALERTS,
-                "Account & Auth Alerts",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = "Gmail authorization expirations, sending limits, and failures."
-            }
-            manager.createNotificationChannel(campaignChannel)
-            manager.createNotificationChannel(alertChannel)
         }
     }
 
     fun hasNotificationPermission(context: Context): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-        } else {
-            true
-        }
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+        }.getOrDefault(false)
     }
 
     fun showNotification(
@@ -58,32 +62,30 @@ object NotificationHelper {
         title: String,
         body: String
     ) {
-        if (!hasNotificationPermission(context)) return
-        ensureChannels(context)
+        runCatching {
+            if (!hasNotificationPermission(context)) return
+            ensureChannels(context)
 
-        val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            context,
-            notificationId,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+            val intent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                notificationId,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
 
-        val notification = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setAutoCancel(true)
-            .setContentIntent(pendingIntent)
-            .build()
+            val notification = NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setAutoCancel(true)
+                .setContentIntent(pendingIntent)
+                .build()
 
-        try {
             NotificationManagerCompat.from(context).notify(notificationId, notification)
-        } catch (_: SecurityException) {
-            // Permission revoked concurrently
         }
     }
 }
