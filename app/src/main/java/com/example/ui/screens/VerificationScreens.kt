@@ -11,24 +11,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.CheckCircleOutline
@@ -40,7 +32,6 @@ import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Sms
 import androidx.compose.material.icons.outlined.VerifiedUser
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -50,7 +41,6 @@ import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -89,10 +79,16 @@ import com.example.data.auth.sendEmailVerificationLink
 import com.example.data.auth.startPhoneVerification
 import com.example.data.auth.verifyPhoneOtpAndLink
 import com.example.ui.components.ErrorBannerCard
-import com.example.ui.components.FrostedCircleIconButton
-import com.example.ui.components.SaaSCard
-import com.example.ui.components.blueHeaderGradientBrush
+import com.example.ui.components.OnboardingGlassChipData
+import com.example.ui.components.OnboardingInputShape
+import com.example.ui.components.OnboardingSecondaryButton
+import com.example.ui.components.OnboardingSplitScaffold
+import com.example.ui.components.OnboardingVisualSpec
+import com.example.ui.components.PrimaryBrandButton
+import com.example.ui.components.onboardingOutlinedTextFieldColors
+import com.example.ui.theme.AmberContainerDark
 import com.example.ui.theme.AmberContainerLight
+import com.example.ui.theme.AmberOnContainerDark
 import com.example.ui.theme.AmberOnContainerLight
 import com.example.ui.theme.EmeraldContainerLight
 import com.example.ui.theme.EmeraldOnContainerLight
@@ -121,6 +117,7 @@ fun CountryDialCodePhoneRow(
     modifier: Modifier = Modifier
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val fieldColors = onboardingOutlinedTextFieldColors()
 
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -140,6 +137,8 @@ fun CountryDialCodePhoneRow(
                     enabled = enabled,
                     label = { Text("Code") },
                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+                    shape = OnboardingInputShape,
+                    colors = fieldColors,
                     singleLine = true,
                     modifier = Modifier
                         .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled = enabled)
@@ -178,6 +177,8 @@ fun CountryDialCodePhoneRow(
                 label = { Text("Phone Number *") },
                 placeholder = { Text(if (selectedCountry.dialCode == "+1") "555 234 5678" else "803 123 4567") },
                 leadingIcon = { Icon(Icons.Outlined.Phone, contentDescription = null) },
+                shape = OnboardingInputShape,
+                colors = fieldColors,
                 isError = isError,
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Done),
@@ -222,7 +223,6 @@ fun OtpCodeInputBoxes(
             },
         contentAlignment = Alignment.Center
     ) {
-        // Hidden/transparent real input capturing keyboard typing, backspace & paste
         BasicTextField(
             value = digits,
             onValueChange = { raw ->
@@ -251,19 +251,20 @@ fun OtpCodeInputBoxes(
                             ch.isNotEmpty() -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
                             else -> MaterialTheme.colorScheme.outlineVariant
                         }
+                        val fillColor = when {
+                            ch.isNotEmpty() -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                            else -> MaterialTheme.colorScheme.surfaceContainerLow
+                        }
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(56.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    if (ch.isNotEmpty()) MaterialTheme.colorScheme.surfaceContainerLow
-                                    else MaterialTheme.colorScheme.surface
-                                )
+                                .height(58.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(fillColor)
                                 .border(
                                     width = if (isActive) 2.dp else 1.dp,
                                     color = borderColor,
-                                    shape = RoundedCornerShape(12.dp)
+                                    shape = RoundedCornerShape(16.dp)
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
@@ -294,7 +295,7 @@ private fun VerificationSuccessBanner(text: String) {
     val bg = if (isDark) MaterialTheme.colorScheme.tertiaryContainer else EmeraldContainerLight
     val fg = if (isDark) MaterialTheme.colorScheme.onTertiaryContainer else EmeraldOnContainerLight
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         color = bg,
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -321,10 +322,10 @@ private fun VerificationSuccessBanner(text: String) {
 @Composable
 private fun AdminSetupRequiredBanner(message: String) {
     val isDark = LocalIsDarkTheme.current
-    val bg = if (isDark) Color(0xFF422006) else AmberContainerLight
-    val fg = if (isDark) Color(0xFFFEF3C7) else AmberOnContainerLight
+    val bg = if (isDark) AmberContainerDark else AmberContainerLight
+    val fg = if (isDark) AmberOnContainerDark else AmberOnContainerLight
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         color = bg,
         border = BorderStroke(1.dp, fg.copy(alpha = 0.3f)),
         modifier = Modifier
@@ -373,8 +374,6 @@ fun EmailVerificationScreen(
         BackHandler(enabled = true) { /* blocked until verified or signed out */ }
     }
     val scope = rememberCoroutineScope()
-    val isDark = LocalIsDarkTheme.current
-    val headerBrush = remember(isDark) { blueHeaderGradientBrush(isDark) }
 
     var isSending by remember { mutableStateOf(false) }
     var isChecking by remember { mutableStateOf(false) }
@@ -393,278 +392,242 @@ fun EmailVerificationScreen(
     }
 
     val busy = isSending || isChecking || isApplyingCode
+    val fieldColors = onboardingOutlinedTextFieldColors()
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .windowInsetsPadding(WindowInsets.navigationBars)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(headerBrush)
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(horizontal = 20.dp, vertical = 14.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .widthIn(max = 600.dp)
-                    .align(Alignment.Center)
-                    .fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Verify Your Email",
-                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White
-                    )
-                    Text(
-                        text = if (isModal) "Account verification" else "Step 1 of 3 · Confirm your email address",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.85f)
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                FrostedCircleIconButton(
+    val visualSpec = remember(userEmail, isModal) {
+        OnboardingVisualSpec(
+            badgeText = if (isModal) "ACCOUNT SECURITY" else "STEP 1 OF 3 · EMAIL CHECK",
+            title = "Verify your email address",
+            subtitle = "Confirm ${userEmail.ifBlank { "your account email" }} to activate your workspace.",
+            primaryChip = OnboardingGlassChipData(
+                icon = Icons.Outlined.MarkEmailUnread,
+                label = "Inbox Link",
+                value = "Sent to Email"
+            ),
+            secondaryChip = OnboardingGlassChipData(
+                icon = Icons.Outlined.Refresh,
+                label = "Reload Sync",
+                value = "Instant Check"
+            ),
+            tertiaryChip = OnboardingGlassChipData(
+                icon = Icons.Outlined.VerifiedUser,
+                label = "Workspace Guard",
+                value = "Account Ownership"
+            ),
+            stepIndex = if (isModal) null else 1,
+            totalSteps = 3
+        )
+    }
+
+    OnboardingSplitScaffold(
+        visualSpec = visualSpec,
+        topActionIcon = if (isModal) Icons.Outlined.Close else Icons.AutoMirrored.Outlined.Logout,
+        topActionDescription = if (isModal) "Close" else "Sign out",
+        topActionEnabled = !busy,
+        topActionTestTag = if (isModal) "email_verify_close_btn" else "email_verify_sign_out_icon_btn",
+        onTopActionClick = onSignOutOrClose,
+        footerContent = if (!isModal) {
+            {
+                TextButton(
                     onClick = onSignOutOrClose,
                     enabled = !busy,
-                    contentDescription = if (isModal) "Close" else "Sign out",
-                    modifier = Modifier.testTag(if (isModal) "email_verify_close_btn" else "email_verify_sign_out_icon_btn")
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("email_verify_sign_out_btn")
                 ) {
                     Icon(
-                        imageVector = if (isModal) Icons.Outlined.Close else Icons.AutoMirrored.Outlined.Logout,
+                        Icons.AutoMirrored.Outlined.Logout,
                         contentDescription = null,
-                        modifier = Modifier.size(19.dp)
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Sign Out & Switch Account", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        } else null
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                modifier = Modifier.size(48.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Outlined.MarkEmailUnread,
+                        contentDescription = "Verification email",
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(24.dp)
                     )
                 }
             }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Check your inbox",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = if (isModal) "Account verification" else "Step 1 of 3 · Email confirmation",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
-            contentAlignment = Alignment.TopCenter
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 600.dp)
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                SaaSCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.MarkEmailUnread,
-                                        contentDescription = "Verification email",
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Check your inbox",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = userEmail.ifBlank { "Your registered email" },
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
+            Text(
+                text = userEmail.ifBlank { "Your registered email" },
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+            )
+        }
 
+        Text(
+            text = "We sent a verification link to your email address. Open the email (check Spam or Promotions if needed), tap the link, and then tap \"I've verified — check again\" below.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        statusMessage?.let { VerificationSuccessBanner(it) }
+        errorMessage?.let { ErrorBannerCard(it) }
+
+        PrimaryBrandButton(
+            onClick = {
+                errorMessage = null
+                statusMessage = null
+                isChecking = true
+                reloadAndCheckEmailVerified(
+                    onResult = { verified, err ->
+                        isChecking = false
+                        when {
+                            verified -> onEmailVerified()
+                            !err.isNullOrBlank() -> errorMessage = err
+                            else -> errorMessage = "Your email is not verified yet. Open the link we sent to ${userEmail.ifBlank { "your inbox" }} and try again."
+                        }
+                    },
+                    scope = scope
+                )
+            },
+            text = "I've verified — check again",
+            isLoading = isChecking,
+            loadingText = "Checking...",
+            leadingIcon = Icons.Outlined.Refresh,
+            enabled = !busy,
+            modifier = Modifier.testTag("email_verify_check_btn")
+        )
+
+        OnboardingSecondaryButton(
+            onClick = {
+                errorMessage = null
+                statusMessage = null
+                isSending = true
+                sendEmailVerificationLink(
+                    onSuccess = { msg ->
+                        isSending = false
+                        if (msg.contains("already verified", ignoreCase = true)) {
+                            onEmailVerified()
+                        } else {
+                            statusMessage = msg
+                            cooldownSeconds = VerificationSupport.RESEND_COOLDOWN_SECONDS
+                        }
+                    },
+                    onError = { msg ->
+                        isSending = false
+                        errorMessage = msg
+                    },
+                    scope = scope
+                )
+            },
+            enabled = !busy && cooldownSeconds == 0,
+            modifier = Modifier.testTag("email_verify_resend_btn")
+        ) {
+            if (isSending) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Sending...")
+            } else {
+                Text(
+                    text = if (cooldownSeconds > 0) VerificationSupport.formatCooldown(cooldownSeconds)
+                    else "Resend verification email",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                )
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        TextButton(
+            onClick = { showCodeField = !showCodeField },
+            modifier = Modifier
+                .height(48.dp)
+                .testTag("email_verify_toggle_code_btn")
+        ) {
+            Text(
+                text = if (showCodeField) "Hide code / link entry" else "Have a verification code or link?",
+                style = MaterialTheme.typography.labelLarge
+            )
+        }
+
+        AnimatedVisibility(visible = showCodeField) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = actionCodeInput,
+                    onValueChange = { actionCodeInput = it },
+                    label = { Text("Verification code or link") },
+                    placeholder = { Text("Paste code or full email link") },
+                    shape = OnboardingInputShape,
+                    colors = fieldColors,
+                    singleLine = true,
+                    enabled = !busy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("email_verify_code_input")
+                )
+                OnboardingSecondaryButton(
+                    onClick = {
+                        errorMessage = null
+                        statusMessage = null
+                        isApplyingCode = true
+                        applyEmailVerificationCode(
+                            rawCodeOrLink = actionCodeInput,
+                            onVerified = {
+                                isApplyingCode = false
+                                actionCodeInput = ""
+                                onEmailVerified()
+                            },
+                            onError = { err ->
+                                isApplyingCode = false
+                                errorMessage = err
+                            },
+                            scope = scope
+                        )
+                    },
+                    enabled = !busy && actionCodeInput.isNotBlank(),
+                    modifier = Modifier.testTag("email_verify_apply_code_btn")
+                ) {
+                    if (isApplyingCode) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Verifying...")
+                    } else {
                         Text(
-                            text = "We sent a verification link to your email address. Open the email (check Spam/Promotions if you don't see it), tap the link, and then tap \"I've verified — check again\" below.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = "Verify Code / Link",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
                         )
-
-                        statusMessage?.let { VerificationSuccessBanner(it) }
-                        errorMessage?.let { ErrorBannerCard(it) }
-
-                        Button(
-                            onClick = {
-                                errorMessage = null
-                                statusMessage = null
-                                isChecking = true
-                                reloadAndCheckEmailVerified(
-                                    onResult = { verified, err ->
-                                        isChecking = false
-                                        when {
-                                            verified -> onEmailVerified()
-                                            !err.isNullOrBlank() -> errorMessage = err
-                                            else -> errorMessage = "Your email is not verified yet. Open the link we sent to ${userEmail.ifBlank { "your inbox" }} and try again."
-                                        }
-                                    },
-                                    scope = scope
-                                )
-                            },
-                            enabled = !busy,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp)
-                                .testTag("email_verify_check_btn")
-                        ) {
-                            if (isChecking) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                    strokeWidth = 2.dp
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Checking...")
-                            } else {
-                                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("I've verified — check again")
-                            }
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                errorMessage = null
-                                statusMessage = null
-                                isSending = true
-                                sendEmailVerificationLink(
-                                    onSuccess = { msg ->
-                                        isSending = false
-                                        if (msg.contains("already verified", ignoreCase = true)) {
-                                            onEmailVerified()
-                                        } else {
-                                            statusMessage = msg
-                                            cooldownSeconds = VerificationSupport.RESEND_COOLDOWN_SECONDS
-                                        }
-                                    },
-                                    onError = { msg ->
-                                        isSending = false
-                                        errorMessage = msg
-                                    },
-                                    scope = scope
-                                )
-                            },
-                            enabled = !busy && cooldownSeconds == 0,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("email_verify_resend_btn")
-                        ) {
-                            if (isSending) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Sending...")
-                            } else {
-                                Text(
-                                    if (cooldownSeconds > 0) VerificationSupport.formatCooldown(cooldownSeconds)
-                                    else "Resend verification email"
-                                )
-                            }
-                        }
-
-                        HorizontalDivider()
-
-                        TextButton(
-                            onClick = { showCodeField = !showCodeField },
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("email_verify_toggle_code_btn")
-                        ) {
-                            Text(
-                                if (showCodeField) "Hide code / link entry"
-                                else "Have a verification code or link?"
-                            )
-                        }
-
-                        AnimatedVisibility(visible = showCodeField) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                OutlinedTextField(
-                                    value = actionCodeInput,
-                                    onValueChange = { actionCodeInput = it },
-                                    label = { Text("Verification code or link") },
-                                    placeholder = { Text("Paste code or full email link") },
-                                    singleLine = true,
-                                    enabled = !busy,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("email_verify_code_input")
-                                )
-                                OutlinedButton(
-                                    onClick = {
-                                        errorMessage = null
-                                        statusMessage = null
-                                        isApplyingCode = true
-                                        applyEmailVerificationCode(
-                                            rawCodeOrLink = actionCodeInput,
-                                            onVerified = {
-                                                isApplyingCode = false
-                                                actionCodeInput = ""
-                                                onEmailVerified()
-                                            },
-                                            onError = { err ->
-                                                isApplyingCode = false
-                                                errorMessage = err
-                                            },
-                                            scope = scope
-                                        )
-                                    },
-                                    enabled = !busy && actionCodeInput.isNotBlank(),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .testTag("email_verify_apply_code_btn")
-                                ) {
-                                    if (isApplyingCode) {
-                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Verifying...")
-                                    } else {
-                                        Text("Verify Code / Link")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (!isModal) {
-                    TextButton(
-                        onClick = onSignOutOrClose,
-                        enabled = !busy,
-                        modifier = Modifier
-                            .align(Alignment.CenterHorizontally)
-                            .height(48.dp)
-                            .testTag("email_verify_sign_out_btn")
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Outlined.Logout,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Sign Out & Switch Account", color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
@@ -691,8 +654,6 @@ fun PhoneVerificationScreen(
     }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val isDark = LocalIsDarkTheme.current
-    val headerBrush = remember(isDark) { blueHeaderGradientBrush(isDark) }
 
     val (initCountry, initLocal) = remember(initialPhone, initialCountryName) {
         VerificationSupport.splitE164(initialPhone, initialCountryName)
@@ -805,265 +766,213 @@ fun PhoneVerificationScreen(
         )
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .windowInsetsPadding(WindowInsets.navigationBars)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(headerBrush)
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(horizontal = 20.dp, vertical = 14.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .widthIn(max = 600.dp)
-                    .align(Alignment.Center)
-                    .fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Verify Your Phone",
-                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White
-                    )
-                    Text(
-                        text = if (isModal) "SMS phone verification" else "Step 3 of 3 · Secure your workspace with SMS",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.85f)
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                FrostedCircleIconButton(
+    val visualSpec = remember(isOtpStage, activeE164, isModal) {
+        OnboardingVisualSpec(
+            badgeText = if (isModal) "SMS SECURITY" else "STEP 3 OF 3 · PHONE OTP",
+            title = if (isOtpStage) "Enter 6-digit SMS code" else "Verify your phone number",
+            subtitle = if (isOtpStage) {
+                "Enter the one-time verification code sent to $activeE164."
+            } else {
+                "Select your country dial code and confirm your phone number via Firebase SMS OTP."
+            },
+            primaryChip = OnboardingGlassChipData(
+                icon = Icons.Outlined.Sms,
+                label = "SMS OTP",
+                value = "6-Digit Code"
+            ),
+            secondaryChip = OnboardingGlassChipData(
+                icon = Icons.Outlined.VerifiedUser,
+                label = "Phone Link",
+                value = "Firebase Auth"
+            ),
+            tertiaryChip = OnboardingGlassChipData(
+                icon = Icons.Outlined.Phone,
+                label = "Zero Storage",
+                value = "Ephemeral Verification"
+            ),
+            stepIndex = if (isModal) null else 3,
+            totalSteps = 3
+        )
+    }
+
+    OnboardingSplitScaffold(
+        visualSpec = visualSpec,
+        topActionIcon = if (isModal) Icons.Outlined.Close else Icons.AutoMirrored.Outlined.Logout,
+        topActionDescription = if (isModal) "Close" else "Sign out",
+        topActionEnabled = !busy,
+        topActionTestTag = if (isModal) "phone_verify_close_btn" else "phone_verify_sign_out_icon_btn",
+        onTopActionClick = onSignOutOrClose,
+        footerContent = if (!isModal) {
+            {
+                TextButton(
                     onClick = onSignOutOrClose,
                     enabled = !busy,
-                    contentDescription = if (isModal) "Close" else "Sign out",
-                    modifier = Modifier.testTag(if (isModal) "phone_verify_close_btn" else "phone_verify_sign_out_icon_btn")
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("phone_verify_sign_out_btn")
                 ) {
                     Icon(
-                        imageVector = if (isModal) Icons.Outlined.Close else Icons.AutoMirrored.Outlined.Logout,
+                        Icons.AutoMirrored.Outlined.Logout,
                         contentDescription = null,
-                        modifier = Modifier.size(19.dp)
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Sign Out & Switch Account", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        } else null
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                modifier = Modifier.size(48.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (isOtpStage) Icons.Outlined.Sms else Icons.Outlined.VerifiedUser,
+                        contentDescription = "Phone verification",
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(24.dp)
                     )
                 }
             }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (isOtpStage) "Enter 6-digit SMS code" else "Confirm your phone number",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = if (isOtpStage) {
+                        "Sent to $activeE164"
+                    } else {
+                        "Select your country code and receive a one-time SMS code via Firebase Phone Auth."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
-            contentAlignment = Alignment.TopCenter
-        ) {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 600.dp)
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+        if (!isOtpStage) {
+            CountryDialCodePhoneRow(
+                selectedCountry = selectedCountry,
+                localNumber = localNumber,
+                onCountrySelected = {
+                    selectedCountry = it
+                    phoneFieldError = null
+                },
+                onLocalNumberChange = {
+                    localNumber = it
+                    phoneFieldError = null
+                },
+                isError = phoneFieldError != null,
+                errorMessage = phoneFieldError,
+                enabled = !busy,
+                countryTestTag = "verify_phone_country_dropdown",
+                phoneTestTag = "verify_phone_number_input"
+            )
+
+            statusMessage?.let { VerificationSuccessBanner(it) }
+            if (isSetupError && !errorMessage.isNullOrBlank()) {
+                AdminSetupRequiredBanner(errorMessage.orEmpty())
+            } else {
+                errorMessage?.let { ErrorBannerCard(it) }
+            }
+
+            PrimaryBrandButton(
+                onClick = { triggerSendSms(false) },
+                text = "Send 6-Digit SMS Code",
+                isLoading = isSendingSms,
+                loadingText = "Sending SMS code...",
+                leadingIcon = Icons.Outlined.Sms,
+                enabled = !busy,
+                modifier = Modifier.testTag("phone_verify_send_btn")
+            )
+        } else {
+            OtpCodeInputBoxes(
+                otpValue = otpCode,
+                onOtpChange = {
+                    otpCode = it
+                    errorMessage = null
+                },
+                enabled = !busy,
+                isError = !errorMessage.isNullOrBlank(),
+                onDone = submitOtp
+            )
+
+            Text(
+                text = "Paste the 6-digit code directly or type each digit. We never store your OTP code.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            statusMessage?.let { VerificationSuccessBanner(it) }
+            if (isSetupError && !errorMessage.isNullOrBlank()) {
+                AdminSetupRequiredBanner(errorMessage.orEmpty())
+            } else {
+                errorMessage?.let { ErrorBannerCard(it) }
+            }
+
+            PrimaryBrandButton(
+                onClick = submitOtp,
+                text = "Verify & Continue",
+                isLoading = isVerifyingOtp,
+                loadingText = "Verifying code...",
+                enabled = !busy && otpCode.length == VerificationSupport.OTP_LENGTH,
+                modifier = Modifier.testTag("phone_verify_confirm_btn")
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SaaSCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = if (isOtpStage) Icons.Outlined.Sms else Icons.Outlined.VerifiedUser,
-                                        contentDescription = "Phone verification",
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (isOtpStage) "Enter 6-digit SMS code" else "Confirm your phone number",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = if (isOtpStage) {
-                                        "Sent to $activeE164"
-                                    } else {
-                                        "Select your country code and receive a one-time SMS code via Firebase Phone Auth."
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        if (!isOtpStage) {
-                            CountryDialCodePhoneRow(
-                                selectedCountry = selectedCountry,
-                                localNumber = localNumber,
-                                onCountrySelected = {
-                                    selectedCountry = it
-                                    phoneFieldError = null
-                                },
-                                onLocalNumberChange = {
-                                    localNumber = it
-                                    phoneFieldError = null
-                                },
-                                isError = phoneFieldError != null,
-                                errorMessage = phoneFieldError,
-                                enabled = !busy,
-                                countryTestTag = "verify_phone_country_dropdown",
-                                phoneTestTag = "verify_phone_number_input"
-                            )
-
-                            statusMessage?.let { VerificationSuccessBanner(it) }
-                            if (isSetupError && !errorMessage.isNullOrBlank()) {
-                                AdminSetupRequiredBanner(errorMessage.orEmpty())
-                            } else {
-                                errorMessage?.let { ErrorBannerCard(it) }
-                            }
-
-                            Button(
-                                onClick = { triggerSendSms(false) },
-                                enabled = !busy,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp)
-                                    .testTag("phone_verify_send_btn")
-                            ) {
-                                if (isSendingSms) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        color = MaterialTheme.colorScheme.onPrimary,
-                                        strokeWidth = 2.dp
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Sending SMS code...")
-                                } else {
-                                    Icon(Icons.Outlined.Sms, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Send 6-Digit SMS Code")
-                                }
-                            }
-                        } else {
-                            OtpCodeInputBoxes(
-                                otpValue = otpCode,
-                                onOtpChange = {
-                                    otpCode = it
-                                    errorMessage = null
-                                },
-                                enabled = !busy,
-                                isError = !errorMessage.isNullOrBlank(),
-                                onDone = submitOtp
-                            )
-
-                            Text(
-                                text = "Paste the 6-digit code directly or type each digit. We never store your OTP code.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-
-                            statusMessage?.let { VerificationSuccessBanner(it) }
-                            if (isSetupError && !errorMessage.isNullOrBlank()) {
-                                AdminSetupRequiredBanner(errorMessage.orEmpty())
-                            } else {
-                                errorMessage?.let { ErrorBannerCard(it) }
-                            }
-
-                            Button(
-                                onClick = submitOtp,
-                                enabled = !busy && otpCode.length == VerificationSupport.OTP_LENGTH,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp)
-                                    .testTag("phone_verify_confirm_btn")
-                            ) {
-                                if (isVerifyingOtp) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        color = MaterialTheme.colorScheme.onPrimary,
-                                        strokeWidth = 2.dp
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Verifying code...")
-                                } else {
-                                    Text("Verify & Continue")
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = { triggerSendSms(true) },
-                                    enabled = !busy && cooldownSeconds == 0,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("phone_verify_resend_btn")
-                                ) {
-                                    Text(
-                                        text = if (cooldownSeconds > 0) VerificationSupport.formatCooldown(cooldownSeconds)
-                                        else "Resend code",
-                                        maxLines = 1
-                                    )
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        verificationId = null
-                                        otpCode = ""
-                                        statusMessage = null
-                                        errorMessage = null
-                                        isSetupError = false
-                                    },
-                                    enabled = !busy,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("phone_verify_change_number_btn")
-                                ) {
-                                    Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Change number", maxLines = 1)
-                                }
-                            }
-                        }
-                    }
+                OnboardingSecondaryButton(
+                    onClick = { triggerSendSms(true) },
+                    enabled = !busy && cooldownSeconds == 0,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("phone_verify_resend_btn")
+                ) {
+                    Text(
+                        text = if (cooldownSeconds > 0) VerificationSupport.formatCooldown(cooldownSeconds)
+                        else "Resend code",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1
+                    )
                 }
-
-                if (!isModal) {
-                    TextButton(
-                        onClick = onSignOutOrClose,
-                        enabled = !busy,
-                        modifier = Modifier
-                            .align(Alignment.CenterHorizontally)
-                            .height(48.dp)
-                            .testTag("phone_verify_sign_out_btn")
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Outlined.Logout,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Sign Out & Switch Account", color = MaterialTheme.colorScheme.error)
-                    }
+                OnboardingSecondaryButton(
+                    onClick = {
+                        verificationId = null
+                        otpCode = ""
+                        statusMessage = null
+                        errorMessage = null
+                        isSetupError = false
+                    },
+                    enabled = !busy,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("phone_verify_change_number_btn")
+                ) {
+                    Icon(
+                        Icons.Outlined.Edit,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Change number",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1
+                    )
                 }
             }
         }

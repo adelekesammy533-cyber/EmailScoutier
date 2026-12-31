@@ -5,7 +5,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -15,22 +14,15 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AddAPhoto
@@ -40,10 +32,8 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.LocationCity
 import androidx.compose.material.icons.outlined.PersonOutline
-import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Save
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -52,15 +42,11 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,31 +56,33 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.auth.VerificationSupport
 import com.example.profile.AvatarCatalog
 import com.example.profile.AvatarType
 import com.example.profile.ProfileValidationErrors
 import com.example.profile.ProfileValidator
 import com.example.profile.UserProfileForm
 import com.example.ui.components.ErrorBannerCard
-import com.example.ui.components.FrostedCircleIconButton
 import com.example.ui.components.InitialsGradientCircle
+import com.example.ui.components.OnboardingGlassChipData
+import com.example.ui.components.OnboardingInputShape
+import com.example.ui.components.OnboardingSecondaryButton
+import com.example.ui.components.OnboardingSplitScaffold
+import com.example.ui.components.OnboardingVisualSpec
 import com.example.ui.components.PresetAvatarVisual
-import com.example.ui.components.SaaSCard
+import com.example.ui.components.PrimaryBrandButton
 import com.example.ui.components.UserAvatar
-import com.example.ui.components.blueHeaderGradientBrush
 import com.example.ui.components.encodePickedImageToDataUri
-import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.components.onboardingOutlinedTextFieldColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -116,107 +104,81 @@ fun ProfileCompletionScreen(
     // Block hardware/gesture back navigation until profile is completed.
     BackHandler(enabled = true) { /* intentionally blocked until profile is completed */ }
 
-    val isDark = LocalIsDarkTheme.current
-    val headerBrush = remember(isDark) { blueHeaderGradientBrush(isDark) }
+    val visualSpec = remember(userEmail) {
+        OnboardingVisualSpec(
+            badgeText = "STEP 2 OF 3 · PROFILE",
+            title = "Complete your workspace profile",
+            subtitle = "Pick your avatar and confirm details for ${userEmail.ifBlank { "your account" }}.",
+            primaryChip = OnboardingGlassChipData(
+                icon = Icons.Outlined.Badge,
+                label = "Identity",
+                value = "Avatar & Role"
+            ),
+            secondaryChip = OnboardingGlassChipData(
+                icon = Icons.Outlined.Public,
+                label = "Location",
+                value = "Country & City"
+            ),
+            tertiaryChip = OnboardingGlassChipData(
+                icon = Icons.Outlined.Save,
+                label = "Cloud Sync",
+                value = "Saved to Account"
+            ),
+            stepIndex = 2,
+            totalSteps = 3
+        )
+    }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .windowInsetsPadding(WindowInsets.navigationBars)
+    OnboardingSplitScaffold(
+        visualSpec = visualSpec,
+        topActionIcon = Icons.AutoMirrored.Outlined.Logout,
+        topActionDescription = "Sign out",
+        topActionEnabled = !isSaving,
+        topActionTestTag = "profile_gate_sign_out_btn",
+        onTopActionClick = onSignOut
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(headerBrush)
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(horizontal = 20.dp, vertical = 14.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .widthIn(max = 640.dp)
-                    .align(Alignment.Center)
-                    .fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Complete Your Profile",
-                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White
-                    )
-                    Text(
-                        text = "Step 2 of 3 · ${userEmail.ifBlank { "Complete your profile & avatar" }}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.85f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                FrostedCircleIconButton(
-                    onClick = onSignOut,
-                    enabled = !isSaving,
-                    contentDescription = "Sign out",
-                    modifier = Modifier.testTag("profile_gate_sign_out_btn")
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Outlined.Logout,
-                        contentDescription = null,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
-            contentAlignment = Alignment.TopCenter
-        ) {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 640.dp)
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Required before entering EmailScoutier. Pick an avatar (or upload a photo) and complete all required fields.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(12.dp)
-                    )
-                }
-
-            ProfileFormContent(
-                initialForm = initialForm,
-                userEmail = userEmail,
-                isSaving = isSaving,
-                externalError = errorMessage,
-                submitLabel = "Complete & Enter Workspace",
-                submitTestTag = "profile_complete_submit_btn",
-                onSubmit = onSaveProfile
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "Complete Your Profile",
+                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface
             )
-            Spacer(modifier = Modifier.height(12.dp))
-            }
+            Text(
+                text = "Step 2 of 3 · ${userEmail.ifBlank { "Complete your profile & avatar" }}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
+
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.primaryContainer,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "Required before entering EmailScoutier. Pick an avatar (or upload a photo) and complete all required fields.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.padding(12.dp)
+            )
+        }
+
+        ProfileFormContent(
+            initialForm = initialForm,
+            userEmail = userEmail,
+            isSaving = isSaving,
+            externalError = errorMessage,
+            submitLabel = "Complete & Enter Workspace",
+            submitTestTag = "profile_complete_submit_btn",
+            onSubmit = onSaveProfile
+        )
     }
 }
 
 /**
  * Full-screen dialog launched from Settings to edit the saved profile and avatar at any time.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileEditDialog(
     initialForm: UserProfileForm,
@@ -226,71 +188,64 @@ fun ProfileEditDialog(
     onSaveProfile: (UserProfileForm) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val isDark = LocalIsDarkTheme.current
-    val headerBrush = remember(isDark) { blueHeaderGradientBrush(isDark) }
+    val visualSpec = remember {
+        OnboardingVisualSpec(
+            badgeText = "PROFILE",
+            title = "Edit profile & avatar",
+            subtitle = "Update your display avatar, phone number, and business identity anytime.",
+            primaryChip = OnboardingGlassChipData(
+                icon = Icons.Outlined.AddAPhoto,
+                label = "Avatar",
+                value = "Photo or Preset"
+            ),
+            secondaryChip = OnboardingGlassChipData(
+                icon = Icons.Outlined.Badge,
+                label = "Business Role",
+                value = "Workspace Info"
+            ),
+            tertiaryChip = OnboardingGlassChipData(
+                icon = Icons.Outlined.Language,
+                label = "Public Link",
+                value = "Optional Website"
+            ),
+            stepIndex = null
+        )
+    }
 
     Dialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
-                .windowInsetsPadding(WindowInsets.navigationBars)
+        OnboardingSplitScaffold(
+            visualSpec = visualSpec,
+            topActionIcon = Icons.Outlined.Close,
+            topActionDescription = "Close profile editor",
+            topActionEnabled = !isSaving,
+            topActionTestTag = "profile_edit_close_btn",
+            onTopActionClick = { if (!isSaving) onDismiss() }
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(headerBrush)
-            ) {
-                TopAppBar(
-                    windowInsets = WindowInsets.statusBars,
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = Color.Transparent,
-                        titleContentColor = Color.White,
-                        navigationIconContentColor = Color.White
-                    ),
-                    title = {
-                        Text(
-                            text = "Edit Profile & Avatar",
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    navigationIcon = {
-                        FrostedCircleIconButton(
-                            onClick = { if (!isSaving) onDismiss() },
-                            enabled = !isSaving,
-                            contentDescription = "Close profile editor",
-                            modifier = Modifier.testTag("profile_edit_close_btn")
-                        ) {
-                            Icon(Icons.Outlined.Close, contentDescription = null, modifier = Modifier.size(20.dp))
-                        }
-                    }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Edit Profile & Avatar",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = userEmail.ifBlank { "Keep your workspace profile up to date" },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 640.dp)
-                    .align(Alignment.CenterHorizontally)
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                ProfileFormContent(
-                    initialForm = initialForm,
-                    userEmail = userEmail,
-                    isSaving = isSaving,
-                    externalError = errorMessage,
-                    submitLabel = "Save Profile Changes",
-                    submitTestTag = "profile_edit_save_btn",
-                    onSubmit = onSaveProfile
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-            }
+
+            ProfileFormContent(
+                initialForm = initialForm,
+                userEmail = userEmail,
+                isSaving = isSaving,
+                externalError = errorMessage,
+                submitLabel = "Save Profile Changes",
+                submitTestTag = "profile_edit_save_btn",
+                onSubmit = onSaveProfile
+            )
         }
     }
 }
@@ -316,7 +271,7 @@ private fun ProfileFormContent(
     var countryExpanded by remember { mutableStateOf(false) }
 
     val (initialDialCountry, initialLocalPhone) = remember(initialForm.phoneNumber, initialForm.country) {
-        com.example.auth.VerificationSupport.splitE164(initialForm.phoneNumber, initialForm.country)
+        VerificationSupport.splitE164(initialForm.phoneNumber, initialForm.country)
     }
     var selectedDialCountry by remember(initialDialCountry) { mutableStateOf(initialDialCountry) }
     var localPhoneNumber by remember(initialLocalPhone) { mutableStateOf(initialLocalPhone) }
@@ -350,8 +305,15 @@ private fun ProfileFormContent(
         else ProfileValidator.POPULAR_COUNTRIES.filter { it.lowercase().contains(q) }
     }
 
-    // Live Avatar Preview & Picker Card
-    SaaSCard(modifier = Modifier.fillMaxWidth()) {
+    val fieldColors = onboardingOutlinedTextFieldColors()
+
+    // Live Avatar Preview & Picker Section inside obsidian/light nested surface
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth()
+    ) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -377,11 +339,11 @@ private fun ProfileFormContent(
                 )
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
                         text = "Profile Picture / Avatar *",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
@@ -394,16 +356,14 @@ private fun ProfileFormContent(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    OutlinedButton(
+                    OnboardingSecondaryButton(
                         onClick = {
                             photoPickerLauncher.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
                         },
                         enabled = !isProcessingPhoto && !isSaving,
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("profile_upload_photo_btn")
+                        modifier = Modifier.testTag("profile_upload_photo_btn")
                     ) {
                         if (isProcessingPhoto) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -411,7 +371,10 @@ private fun ProfileFormContent(
                             Icon(Icons.Outlined.AddAPhoto, contentDescription = null, modifier = Modifier.size(18.dp))
                         }
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (form.avatarType == AvatarType.PHOTO.key) "Change Photo" else "Upload Photo")
+                        Text(
+                            text = if (form.avatarType == AvatarType.PHOTO.key) "Change Photo" else "Upload Photo",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                        )
                     }
                 }
             }
@@ -428,7 +391,7 @@ private fun ProfileFormContent(
 
             Text(
                 text = "Built-in Premium Avatars",
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurface
             )
             FlowRow(
@@ -482,7 +445,9 @@ private fun ProfileFormContent(
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = option.label,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            ),
                             color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1
                         )
@@ -492,7 +457,7 @@ private fun ProfileFormContent(
 
             Text(
                 text = "Initials Gradient Avatars",
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurface
             )
             Row(
@@ -553,7 +518,9 @@ private fun ProfileFormContent(
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = grad.label,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            ),
                             color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1
                         )
@@ -563,160 +530,169 @@ private fun ProfileFormContent(
         }
     }
 
-    // Profile Details Form Card
-    SaaSCard(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(
-                text = "Profile Details",
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface
-            )
+    // Profile Details Form Fields inside the Form Card
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = "Profile Details",
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onSurface
+        )
 
-            OutlinedTextField(
-                value = form.fullName,
-                onValueChange = { form = form.copy(fullName = it) },
-                label = { Text("Full Name *") },
-                leadingIcon = { Icon(Icons.Outlined.PersonOutline, contentDescription = null) },
-                isError = attemptedSubmit && validation.fullNameError != null,
-                supportingText = if (attemptedSubmit && validation.fullNameError != null) {
-                    { Text(validation.fullNameError) }
-                } else null,
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("profile_full_name_input")
-            )
+        OutlinedTextField(
+            value = form.fullName,
+            onValueChange = { form = form.copy(fullName = it) },
+            label = { Text("Full Name *") },
+            leadingIcon = { Icon(Icons.Outlined.PersonOutline, contentDescription = null) },
+            shape = OnboardingInputShape,
+            colors = fieldColors,
+            isError = attemptedSubmit && validation.fullNameError != null,
+            supportingText = if (attemptedSubmit && validation.fullNameError != null) {
+                { Text(validation.fullNameError) }
+            } else null,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("profile_full_name_input")
+        )
 
-            CountryDialCodePhoneRow(
-                selectedCountry = selectedDialCountry,
-                localNumber = localPhoneNumber,
-                onCountrySelected = { dial ->
-                    selectedDialCountry = dial
-                    val e164 = com.example.auth.VerificationSupport.combineToE164(dial.dialCode, localPhoneNumber)
-                    form = form.copy(
-                        phoneNumber = e164.ifBlank { localPhoneNumber },
-                        country = form.country.ifBlank { dial.countryName }
-                    )
-                },
-                onLocalNumberChange = { rawLocal ->
-                    localPhoneNumber = rawLocal
-                    val e164 = com.example.auth.VerificationSupport.combineToE164(selectedDialCountry.dialCode, rawLocal)
-                    form = form.copy(phoneNumber = e164.ifBlank { rawLocal })
-                },
-                isError = attemptedSubmit && validation.phoneError != null,
-                errorMessage = if (attemptedSubmit) validation.phoneError else null,
-                countryTestTag = "profile_country_code_dropdown",
-                phoneTestTag = "profile_phone_input"
-            )
-
-            ExposedDropdownMenuBox(
-                expanded = countryExpanded && filteredCountries.isNotEmpty(),
-                onExpandedChange = { countryExpanded = !countryExpanded }
-            ) {
-                OutlinedTextField(
-                    value = form.country,
-                    onValueChange = {
-                        form = form.copy(country = it)
-                        countryExpanded = true
-                    },
-                    label = { Text("Country *") },
-                    leadingIcon = { Icon(Icons.Outlined.Public, contentDescription = null) },
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = countryExpanded) },
-                    isError = attemptedSubmit && validation.countryError != null,
-                    supportingText = if (attemptedSubmit && validation.countryError != null) {
-                        { Text(validation.countryError) }
-                    } else null,
-                    singleLine = true,
-                    modifier = Modifier
-                        .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable, enabled = true)
-                        .fillMaxWidth()
-                        .testTag("profile_country_input")
+        CountryDialCodePhoneRow(
+            selectedCountry = selectedDialCountry,
+            localNumber = localPhoneNumber,
+            onCountrySelected = { dial ->
+                selectedDialCountry = dial
+                val e164 = VerificationSupport.combineToE164(dial.dialCode, localPhoneNumber)
+                form = form.copy(
+                    phoneNumber = e164.ifBlank { localPhoneNumber },
+                    country = form.country.ifBlank { dial.countryName }
                 )
-                ExposedDropdownMenu(
-                    expanded = countryExpanded && filteredCountries.isNotEmpty(),
-                    onDismissRequest = { countryExpanded = false }
-                ) {
-                    filteredCountries.take(10).forEach { countryName ->
-                        DropdownMenuItem(
-                            text = { Text(countryName) },
-                            onClick = {
-                                form = form.copy(country = countryName)
-                                countryExpanded = false
-                            }
-                        )
-                    }
-                }
-            }
+            },
+            onLocalNumberChange = { rawLocal ->
+                localPhoneNumber = rawLocal
+                val e164 = VerificationSupport.combineToE164(selectedDialCountry.dialCode, rawLocal)
+                form = form.copy(phoneNumber = e164.ifBlank { rawLocal })
+            },
+            isError = attemptedSubmit && validation.phoneError != null,
+            errorMessage = if (attemptedSubmit) validation.phoneError else null,
+            countryTestTag = "profile_country_code_dropdown",
+            phoneTestTag = "profile_phone_input"
+        )
 
+        ExposedDropdownMenuBox(
+            expanded = countryExpanded && filteredCountries.isNotEmpty(),
+            onExpandedChange = { countryExpanded = !countryExpanded }
+        ) {
             OutlinedTextField(
-                value = form.city,
-                onValueChange = { form = form.copy(city = it) },
-                label = { Text("City *") },
-                leadingIcon = { Icon(Icons.Outlined.LocationCity, contentDescription = null) },
-                isError = attemptedSubmit && validation.cityError != null,
-                supportingText = if (attemptedSubmit && validation.cityError != null) {
-                    { Text(validation.cityError) }
+                value = form.country,
+                onValueChange = {
+                    form = form.copy(country = it)
+                    countryExpanded = true
+                },
+                label = { Text("Country *") },
+                leadingIcon = { Icon(Icons.Outlined.Public, contentDescription = null) },
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = countryExpanded) },
+                shape = OnboardingInputShape,
+                colors = fieldColors,
+                isError = attemptedSubmit && validation.countryError != null,
+                supportingText = if (attemptedSubmit && validation.countryError != null) {
+                    { Text(validation.countryError) }
                 } else null,
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
                 modifier = Modifier
+                    .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable, enabled = true)
                     .fillMaxWidth()
-                    .testTag("profile_city_input")
+                    .testTag("profile_country_input")
             )
-
-            OutlinedTextField(
-                value = form.businessRole,
-                onValueChange = { form = form.copy(businessRole = it) },
-                label = { Text("Business / Role *") },
-                placeholder = { Text("e.g., Agency Owner, Founder") },
-                leadingIcon = { Icon(Icons.Outlined.Badge, contentDescription = null) },
-                isError = attemptedSubmit && validation.businessRoleError != null,
-                supportingText = if (attemptedSubmit && validation.businessRoleError != null) {
-                    { Text(validation.businessRoleError) }
-                } else null,
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("profile_role_input")
-            )
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ExposedDropdownMenu(
+                expanded = countryExpanded && filteredCountries.isNotEmpty(),
+                onDismissRequest = { countryExpanded = false }
             ) {
-                ProfileValidator.ROLE_SUGGESTIONS.forEach { role ->
-                    FilterChip(
-                        selected = form.businessRole.equals(role, ignoreCase = true),
-                        onClick = { form = form.copy(businessRole = role) },
-                        label = { Text(role) }
+                filteredCountries.take(10).forEach { countryName ->
+                    DropdownMenuItem(
+                        text = { Text(countryName) },
+                        onClick = {
+                            form = form.copy(country = countryName)
+                            countryExpanded = false
+                        }
                     )
                 }
             }
-
-            OutlinedTextField(
-                value = form.website,
-                onValueChange = { form = form.copy(website = it) },
-                label = { Text("Website (Optional)") },
-                placeholder = { Text("https://yourstore.com") },
-                leadingIcon = { Icon(Icons.Outlined.Language, contentDescription = null) },
-                isError = attemptedSubmit && validation.websiteError != null,
-                supportingText = if (attemptedSubmit && validation.websiteError != null) {
-                    { Text(validation.websiteError) }
-                } else null,
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("profile_website_input")
-            )
         }
+
+        OutlinedTextField(
+            value = form.city,
+            onValueChange = { form = form.copy(city = it) },
+            label = { Text("City *") },
+            leadingIcon = { Icon(Icons.Outlined.LocationCity, contentDescription = null) },
+            shape = OnboardingInputShape,
+            colors = fieldColors,
+            isError = attemptedSubmit && validation.cityError != null,
+            supportingText = if (attemptedSubmit && validation.cityError != null) {
+                { Text(validation.cityError) }
+            } else null,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("profile_city_input")
+        )
+
+        OutlinedTextField(
+            value = form.businessRole,
+            onValueChange = { form = form.copy(businessRole = it) },
+            label = { Text("Business / Role *") },
+            placeholder = { Text("e.g., Agency Owner, Founder") },
+            leadingIcon = { Icon(Icons.Outlined.Badge, contentDescription = null) },
+            shape = OnboardingInputShape,
+            colors = fieldColors,
+            isError = attemptedSubmit && validation.businessRoleError != null,
+            supportingText = if (attemptedSubmit && validation.businessRoleError != null) {
+                { Text(validation.businessRoleError) }
+            } else null,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("profile_role_input")
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ProfileValidator.ROLE_SUGGESTIONS.forEach { role ->
+                FilterChip(
+                    selected = form.businessRole.equals(role, ignoreCase = true),
+                    onClick = { form = form.copy(businessRole = role) },
+                    label = { Text(role) },
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                )
+            }
+        }
+
+        OutlinedTextField(
+            value = form.website,
+            onValueChange = { form = form.copy(website = it) },
+            label = { Text("Website (Optional)") },
+            placeholder = { Text("https://yourstore.com") },
+            leadingIcon = { Icon(Icons.Outlined.Language, contentDescription = null) },
+            shape = OnboardingInputShape,
+            colors = fieldColors,
+            isError = attemptedSubmit && validation.websiteError != null,
+            supportingText = if (attemptedSubmit && validation.websiteError != null) {
+                { Text(validation.websiteError) }
+            } else null,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("profile_website_input")
+        )
     }
 
     if (attemptedSubmit && !validation.isValid) {
@@ -724,31 +700,18 @@ private fun ProfileFormContent(
     }
     externalError?.let { ErrorBannerCard(message = it) }
 
-    Button(
+    PrimaryBrandButton(
         onClick = {
             attemptedSubmit = true
             if (validation.isValid) {
                 onSubmit(form)
             }
         },
+        text = submitLabel,
+        isLoading = isSaving,
+        loadingText = "Saving...",
+        leadingIcon = Icons.Outlined.Save,
         enabled = !isSaving && !isProcessingPhoto,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(52.dp)
-            .testTag(submitTestTag)
-    ) {
-        if (isSaving) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(18.dp),
-                color = MaterialTheme.colorScheme.onPrimary,
-                strokeWidth = 2.dp
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text("Saving...")
-        } else {
-            Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(submitLabel)
-        }
-    }
+        modifier = Modifier.testTag(submitTestTag)
+    )
 }
