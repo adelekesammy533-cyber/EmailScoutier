@@ -52,11 +52,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.Campaign
+import com.example.data.model.CampaignLog
 import com.example.data.model.GmailAccount
 import com.example.data.model.GmailAccountStatus
 import com.example.data.model.UiState
 import com.example.data.remote.GmailApiClient
+import com.example.data.remote.GmailFolderTab
 import com.example.data.remote.GmailOAuthManager
+import com.example.data.remote.GmailScopeSupport
 import com.example.data.remote.GmailSendOutcome
 import com.example.data.remote.InboxActionOutcome
 import com.example.data.remote.InboxMessageItem
@@ -69,17 +73,27 @@ import com.example.ui.components.SaaSCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.formatEpochShort
+import com.example.ui.theme.AmberContainerLight
+import com.example.ui.theme.AmberOnContainerLight
 import com.example.ui.theme.CobaltContainerLight
 import com.example.ui.theme.CobaltOnContainerLight
+import com.example.ui.theme.EmeraldContainerLight
+import com.example.ui.theme.EmeraldOnContainerLight
 import com.example.worker.StorePersonalizer
 import kotlinx.coroutines.launch
 
 @Composable
 fun GmailInboxScreen(
     accountsState: UiState<List<GmailAccount>>,
+    campaigns: List<Campaign> = emptyList(),
+    onLoadSentCampaignLogs: suspend () -> List<CampaignLog> = { emptyList() },
     onOpenGmailAccounts: () -> Unit,
+    onReconnectGmail: (String) -> Unit = {},
     onRepliesStatsSynced: (unreadCount: Int, replyThreadsCount: Int) -> Unit,
     onNotify: (String) -> Unit,
+    initialThreadToOpen: InboxThreadItem? = null,
+    onConsumeInitialThread: () -> Unit = {},
+    onThreadsLoaded: (List<InboxThreadItem>) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -102,6 +116,7 @@ fun GmailInboxScreen(
             ?: connectedAccounts.firstOrNull()
     }
 
+    var activeTab by remember { mutableStateOf(GmailFolderTab.INBOX) }
     var searchQuery by remember { mutableStateOf("") }
     var threads by remember { mutableStateOf<List<InboxThreadItem>>(emptyList()) }
     var isLoadingThreads by remember { mutableStateOf(false) }
@@ -113,8 +128,12 @@ fun GmailInboxScreen(
     var replyBody by remember { mutableStateOf("") }
     var isSendingReply by remember { mutableStateOf(false) }
     var scopeNotice by remember { mutableStateOf<String?>(null) }
+    var suppressNextThreadReset by remember { mutableStateOf(false) }
 
-    suspend fun loadThreadsFor(account: GmailAccount, query: String) {
+    val campaignNamesById = remember(campaigns) { campaigns.associate { it.id to it.name } }
+    val campaignSubjectsById = remember(campaigns) { campaigns.associate { it.id to it.subject } }
+
+    suspend fun loadThreadsFor(account: GmailAccount, query: String, tab: GmailFolderTab) {
         isLoadingThreads = true
         loadError = null
         scopeNotice = null
@@ -124,28 +143,84 @@ fun GmailInboxScreen(
             encryptedPersistedToken = account.encryptedAccessToken,
             tokenExpiryEpochMs = account.tokenExpiryEpochMs
         )
+        val localLogs = if (tab == GmailFolderTab.SENT || tab == GmailFolderTab.ALL) {
+            runCatching { onLoadSentCampaignLogs() }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
         if (token.isNullOrBlank()) {
             isLoadingThreads = false
-            loadError = "Reconnect ${account.email} in Gmail Accounts to load inbox messages."
+            if ((tab == GmailFolderTab.SENT || tab == GmailFolderTab.ALL) && localLogs.isNotEmpty()) {
+                val merged = GmailApiClient.mergeAndDedupeSentItems(
+                    gmailThreads = emptyList(),
+                    campaignLogs = localLogs,
+                    campaignNamesById = campaignNamesById,
+                    campaignSubjectsById = campaignSubjectsById,
+                    accountEmail = account.email,
+                    searchFilter = query
+                )
+                threads = merged
+                onThreadsLoaded(merged)
+                loadError = "Showing local campaign sent logs only — reconnect ${account.email} to sync Gmail."
+            } else {
+                threads = emptyList()
+                loadError = "Reconnect ${account.email} in Gmail Accounts to load messages."
+            }
             return
         }
-        val res = GmailApiClient.fetchInboxThreads(token, query = query, maxResults = 20)
+        val res = GmailApiClient.fetchInboxThreads(
+            accessToken = token,
+            query = query,
+            maxResults = if (tab == GmailFolderTab.SENT || tab == GmailFolderTab.ALL) 50 else 30,
+            folder = tab
+        )
         isLoadingThreads = false
         if (res.isSuccess) {
-            val loaded = res.getOrDefault(emptyList())
-            threads = loaded
-            val unread = loaded.count { it.isUnread }
-            val replies = loaded.count { it.messageCount > 1 }
-            onRepliesStatsSynced(unread, replies)
+            val gmailLoaded = res.getOrDefault(emptyList())
+            val finalItems = if (tab == GmailFolderTab.SENT || tab == GmailFolderTab.ALL) {
+                GmailApiClient.mergeAndDedupeSentItems(
+                    gmailThreads = gmailLoaded,
+                    campaignLogs = localLogs,
+                    campaignNamesById = campaignNamesById,
+                    campaignSubjectsById = campaignSubjectsById,
+                    accountEmail = account.email,
+                    searchFilter = query
+                )
+            } else {
+                gmailLoaded
+            }
+            threads = finalItems
+            onThreadsLoaded(finalItems)
+            if (tab == GmailFolderTab.INBOX) {
+                val unread = gmailLoaded.count { it.isUnread }
+                val replies = gmailLoaded.count { it.messageCount > 1 }
+                onRepliesStatsSynced(unread, replies)
+            }
         } else {
-            loadError = res.exceptionOrNull()?.localizedMessage ?: "Failed to load Gmail inbox."
+            if ((tab == GmailFolderTab.SENT || tab == GmailFolderTab.ALL) && localLogs.isNotEmpty()) {
+                val merged = GmailApiClient.mergeAndDedupeSentItems(
+                    gmailThreads = emptyList(),
+                    campaignLogs = localLogs,
+                    campaignNamesById = campaignNamesById,
+                    campaignSubjectsById = campaignSubjectsById,
+                    accountEmail = account.email,
+                    searchFilter = query
+                )
+                threads = merged
+                onThreadsLoaded(merged)
+            }
+            loadError = res.exceptionOrNull()?.localizedMessage ?: "Failed to load Gmail messages."
         }
     }
 
-    LaunchedEffect(selectedAccount?.id) {
+    LaunchedEffect(selectedAccount?.id, activeTab) {
         val acct = selectedAccount ?: return@LaunchedEffect
-        activeThread = null
-        loadThreadsFor(acct, searchQuery)
+        if (suppressNextThreadReset) {
+            suppressNextThreadReset = false
+        } else {
+            activeThread = null
+        }
+        loadThreadsFor(acct, searchQuery, activeTab)
     }
 
     val openThreadDetail: (InboxThreadItem) -> Unit = { thread ->
@@ -155,6 +230,7 @@ fun GmailInboxScreen(
             isLoadingDetail = true
             scopeNotice = null
             replyBody = ""
+            threadMessages = emptyList()
             scope.launch {
                 val token = GmailOAuthManager.getFreshTokenSilently(
                     context = context,
@@ -162,6 +238,38 @@ fun GmailInboxScreen(
                     encryptedPersistedToken = acct.encryptedAccessToken,
                     tokenExpiryEpochMs = acct.tokenExpiryEpochMs
                 )
+                if (thread.isFromCampaignLog) {
+                    if (!token.isNullOrBlank() && thread.latestMessageId.isNotBlank()) {
+                        val msgRes = GmailApiClient.fetchMessageById(token, thread.latestMessageId)
+                        if (msgRes.isSuccess) {
+                            threadMessages = listOf(msgRes.getOrThrow())
+                            isLoadingDetail = false
+                            return@launch
+                        }
+                    }
+                    isLoadingDetail = false
+                    threadMessages = listOf(
+                        InboxMessageItem(
+                            messageId = thread.latestMessageId.ifBlank { thread.threadId },
+                            rfcMessageId = "",
+                            from = acct.email,
+                            to = thread.recipientEmail,
+                            subject = thread.subject,
+                            bodyText = buildString {
+                                appendLine("Campaign: ${thread.campaignName.ifBlank { "EmailScoutier Campaign" }}")
+                                appendLine("Recipient: ${thread.recipientEmail}")
+                                if (thread.latestMessageId.isNotBlank()) {
+                                    appendLine("Gmail Message ID: ${thread.latestMessageId}")
+                                }
+                                appendLine()
+                                append("Submitted via Gmail API from ${acct.email}.")
+                            },
+                            timestampMs = thread.timestampMs,
+                            isUnread = false
+                        )
+                    )
+                    return@launch
+                }
                 if (token.isNullOrBlank()) {
                     isLoadingDetail = false
                     onNotify("Reconnect ${acct.email} in Gmail Accounts to read this thread.")
@@ -178,10 +286,36 @@ fun GmailInboxScreen(
         }
     }
 
+    LaunchedEffect(initialThreadToOpen, connectedAccounts) {
+        val target = initialThreadToOpen ?: return@LaunchedEffect
+        if (connectedAccounts.isEmpty()) {
+            onConsumeInitialThread()
+            onNotify("Connect a Gmail account to view this message.")
+            return@LaunchedEffect
+        }
+        val matchingAccount = connectedAccounts.firstOrNull {
+            target.senderEmail.isNotBlank() && it.email.equals(target.senderEmail, ignoreCase = true)
+        } ?: selectedAccount ?: connectedAccounts.first()
+        if (selectedAccountId != matchingAccount.id) {
+            suppressNextThreadReset = true
+            selectedAccountId = matchingAccount.id
+        }
+        if (target.isFromCampaignLog && activeTab != GmailFolderTab.SENT) {
+            suppressNextThreadReset = true
+            activeTab = GmailFolderTab.SENT
+        }
+        activeThread = target
+        openThreadDetail(target)
+        onConsumeInitialThread()
+    }
+
     val runModifyAction: (InboxThreadItem, List<String>, List<String>, String) -> Unit =
         { thread, addLabels, removeLabels, successMsg ->
             val acct = selectedAccount
             if (acct != null) {
+                if (thread.latestMessageId.isBlank()) {
+                    onNotify("This local campaign log entry is not synced to Gmail yet.")
+                } else {
                 scope.launch {
                     val token = GmailOAuthManager.getFreshTokenSilently(
                         context = context,
@@ -197,7 +331,7 @@ fun GmailInboxScreen(
                         is InboxActionOutcome.Success -> {
                             scopeNotice = null
                             onNotify(successMsg)
-                            loadThreadsFor(acct, searchQuery)
+                            loadThreadsFor(acct, searchQuery, activeTab)
                         }
                         is InboxActionOutcome.ScopeRequired -> {
                             scopeNotice = outcome.message
@@ -205,6 +339,7 @@ fun GmailInboxScreen(
                         }
                         is InboxActionOutcome.Failed -> onNotify(outcome.message)
                     }
+                }
                 }
             }
         }
@@ -244,52 +379,87 @@ fun GmailInboxScreen(
                 }
             }
 
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            if (detail.isUnread) {
-                                runModifyAction(detail, emptyList(), listOf("UNREAD"), "Marked as read")
-                            } else {
-                                runModifyAction(detail, listOf("UNREAD"), emptyList(), "Marked as unread")
-                            }
-                        },
-                        modifier = Modifier.height(48.dp)
+            val canModifyLabels = !(detail.isFromCampaignLog && detail.latestMessageId.isBlank()) && detail.latestMessageId.isNotBlank()
+            if (canModifyLabels) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            if (detail.isUnread) Icons.Outlined.MarkEmailRead else Icons.Outlined.MarkEmailUnread,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (detail.isUnread) "Mark Read" else "Mark Unread")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            runModifyAction(detail, emptyList(), listOf("INBOX"), "Thread archived")
-                        },
-                        modifier = Modifier.height(48.dp)
-                    ) {
-                        Icon(Icons.Outlined.Archive, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Archive")
+                        OutlinedButton(
+                            onClick = {
+                                if (detail.isUnread) {
+                                    runModifyAction(detail, emptyList(), listOf("UNREAD"), "Marked as read")
+                                } else {
+                                    runModifyAction(detail, listOf("UNREAD"), emptyList(), "Marked as unread")
+                                }
+                            },
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Icon(
+                                if (detail.isUnread) Icons.Outlined.MarkEmailRead else Icons.Outlined.MarkEmailUnread,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (detail.isUnread) "Mark Read" else "Mark Unread")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                runModifyAction(detail, emptyList(), listOf("INBOX"), "Thread archived")
+                            },
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Icon(Icons.Outlined.Archive, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Archive")
+                        }
                     }
                 }
             }
 
-            if (!scopeNotice.isNullOrBlank()) {
-                item { HelpHintBanner(text = scopeNotice!!) }
+            val needsScopeUpgrade = GmailScopeSupport.needsModifyScopeUpgrade(
+                isConnected = selectedAccount.accountStatus == GmailAccountStatus.CONNECTED,
+                hasModifyScope = selectedAccount.hasModifyScope
+            )
+            val activeScopeBanner = scopeNotice?.takeIf { it.isNotBlank() }
+                ?: if (needsScopeUpgrade && canModifyLabels) GmailScopeSupport.MODIFY_SCOPE_UPGRADE_BANNER else null
+            activeScopeBanner?.let { notice ->
+                item {
+                    SaaSCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = notice,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            OutlinedButton(
+                                onClick = { onReconnectGmail(selectedAccount.email) },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("inbox_detail_upgrade_scope_btn")
+                            ) {
+                                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Reconnect & Grant Modify Scope")
+                            }
+                        }
+                    }
+                }
             }
 
             if (isLoadingDetail) {
                 item { LoadingStateBox("Loading thread messages...") }
             } else {
-                items(threadMessages, key = { it.messageId }) { msg ->
+                items(
+                    items = threadMessages,
+                    key = { it.messageId.ifBlank { "${it.timestampMs}_${it.subject}" } }
+                ) { msg ->
                     SaaSCard(modifier = Modifier.fillMaxWidth()) {
                         Column(
                             modifier = Modifier.padding(14.dp),
@@ -364,10 +534,18 @@ fun GmailInboxScreen(
                                 label = { Text("Book Call") }
                             )
                         }
+                        val replyRecipient = if (detail.isSent && detail.recipientEmail.isNotBlank()) {
+                            detail.recipientEmail
+                        } else {
+                            detail.senderEmail
+                        }
+                        val replyTargetThreadId = detail.threadId.takeUnless {
+                            detail.isFromCampaignLog || GmailApiClient.isSyntheticThreadId(it)
+                        }
                         OutlinedTextField(
                             value = replyBody,
                             onValueChange = { replyBody = it },
-                            label = { Text("Reply to ${detail.senderEmail.ifBlank { detail.sender }}") },
+                            label = { Text("Reply to ${replyRecipient.ifBlank { detail.sender }}") },
                             minLines = 3,
                             maxLines = 8,
                             modifier = Modifier
@@ -375,7 +553,7 @@ fun GmailInboxScreen(
                                 .testTag("inbox_reply_input")
                         )
                         Button(
-                            enabled = replyBody.isNotBlank() && !isSendingReply && detail.senderEmail.isNotBlank(),
+                            enabled = replyBody.isNotBlank() && !isSendingReply && replyRecipient.isNotBlank(),
                             onClick = {
                                 val acct = selectedAccount
                                 isSendingReply = true
@@ -400,10 +578,10 @@ fun GmailInboxScreen(
                                         accessToken = token,
                                         fromEmail = acct.email,
                                         fromName = acct.displayName,
-                                        toEmail = detail.senderEmail,
+                                        toEmail = replyRecipient,
                                         subject = replySubject,
                                         bodyText = replyBody.trim(),
-                                        threadId = detail.threadId,
+                                        threadId = replyTargetThreadId,
                                         inReplyTo = detail.rfcMessageId.ifBlank { null }
                                     )
                                     isSendingReply = false
@@ -460,10 +638,10 @@ fun GmailInboxScreen(
                 action = {
                     if (selectedAccount != null) {
                         IconButton(
-                            onClick = { scope.launch { loadThreadsFor(selectedAccount, searchQuery) } },
+                            onClick = { scope.launch { loadThreadsFor(selectedAccount, searchQuery, activeTab) } },
                             modifier = Modifier.testTag("inbox_refresh_btn")
                         ) {
-                            Icon(Icons.Outlined.Refresh, contentDescription = "Refresh inbox")
+                            Icon(Icons.Outlined.Refresh, contentDescription = "Refresh messages")
                         }
                     }
                 }
@@ -500,9 +678,63 @@ fun GmailInboxScreen(
             }
 
             item {
-                HelpHintBanner(
-                    text = "Reading, searching, and replying use your existing Gmail permissions. Mark Read/Unread and Archive require extra gmail.modify scope if not yet granted."
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    GmailFolderTab.entries.forEach { tab ->
+                        FilterChip(
+                            selected = activeTab == tab,
+                            onClick = { activeTab = tab },
+                            label = { Text(tab.label) },
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("inbox_tab_${tab.name.lowercase()}")
+                        )
+                    }
+                }
+            }
+
+            item {
+                val hint = if (activeTab == GmailFolderTab.SENT) {
+                    "Sent merges live Gmail in:sent threads with your local campaign sent log (deduped). Tap any item to open the full message."
+                } else {
+                    "Uses gmail.readonly (read/search), gmail.send (send/reply), and gmail.modify (Archive & Mark Read/Unread)."
+                }
+                HelpHintBanner(text = hint)
+            }
+
+            if (selectedAccount != null && GmailScopeSupport.needsModifyScopeUpgrade(
+                    isConnected = selectedAccount.accountStatus == GmailAccountStatus.CONNECTED,
+                    hasModifyScope = selectedAccount.hasModifyScope
                 )
+            ) {
+                item {
+                    SaaSCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "${selectedAccount.email}: ${GmailScopeSupport.MODIFY_SCOPE_UPGRADE_BANNER}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            OutlinedButton(
+                                onClick = { onReconnectGmail(selectedAccount.email) },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("inbox_list_upgrade_scope_btn")
+                            ) {
+                                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Reconnect & Grant Modify Scope")
+                            }
+                        }
+                    }
+                }
             }
 
             item {
@@ -531,7 +763,7 @@ fun GmailInboxScreen(
                     Button(
                         onClick = {
                             selectedAccount?.let { acct ->
-                                scope.launch { loadThreadsFor(acct, searchQuery) }
+                                scope.launch { loadThreadsFor(acct, searchQuery, activeTab) }
                             }
                         },
                         modifier = Modifier.height(48.dp)
@@ -541,12 +773,33 @@ fun GmailInboxScreen(
                 }
             }
 
-            if (!loadError.isNullOrBlank()) {
-                item { ErrorBannerCard(loadError!!) }
+            loadError?.takeIf { it.isNotBlank() }?.let { err ->
+                item { ErrorBannerCard(err) }
             }
 
-            if (!scopeNotice.isNullOrBlank()) {
-                item { HelpHintBanner(scopeNotice!!) }
+            scopeNotice?.takeIf { it.isNotBlank() }?.let { notice ->
+                item {
+                    SaaSCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = notice,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (selectedAccount != null) {
+                                OutlinedButton(
+                                    onClick = { onReconnectGmail(selectedAccount.email) },
+                                    modifier = Modifier.height(48.dp)
+                                ) {
+                                    Text("Reconnect & Grant Modify Scope")
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             if (isLoadingThreads) {
@@ -560,7 +813,10 @@ fun GmailInboxScreen(
                     )
                 }
             } else {
-                items(threads, key = { it.threadId }) { thread ->
+                items(
+                    items = threads,
+                    key = { "${it.threadId}_${it.latestMessageId}" }
+                ) { thread ->
                     SaaSCard(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -586,14 +842,28 @@ fun GmailInboxScreen(
                                     modifier = Modifier.weight(1f)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                if (thread.isUnread) {
-                                    StatusPill(
+                                when {
+                                    thread.isUnread -> StatusPill(
                                         text = "Unread",
                                         containerColor = CobaltContainerLight,
                                         contentColor = CobaltOnContainerLight
                                     )
-                                } else {
-                                    Text(
+                                    thread.isFromCampaignLog -> StatusPill(
+                                        text = "Campaign",
+                                        containerColor = EmeraldContainerLight,
+                                        contentColor = EmeraldOnContainerLight
+                                    )
+                                    thread.isDraft -> StatusPill(
+                                        text = "Draft",
+                                        containerColor = AmberContainerLight,
+                                        contentColor = AmberOnContainerLight
+                                    )
+                                    thread.isSent && activeTab == GmailFolderTab.ALL -> StatusPill(
+                                        text = "Sent",
+                                        containerColor = EmeraldContainerLight,
+                                        contentColor = EmeraldOnContainerLight
+                                    )
+                                    else -> Text(
                                         text = formatEpochShort(thread.timestampMs),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant

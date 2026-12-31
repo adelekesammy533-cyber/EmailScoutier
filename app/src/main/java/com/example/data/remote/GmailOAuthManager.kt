@@ -21,7 +21,9 @@ sealed interface GmailAuthOutcome {
         val displayName: String,
         val googleAccountId: String,
         val photoUrl: String,
-        val expiryEpochMs: Long
+        val expiryEpochMs: Long,
+        val hasModifyScope: Boolean = false,
+        val grantedScopes: List<String> = emptyList()
     ) : GmailAuthOutcome
 
     data class ResolutionRequired(
@@ -35,13 +37,7 @@ sealed interface GmailAuthOutcome {
 
 object GmailOAuthManager {
     private const val TAG = "GmailOAuthManager"
-    private val SCOPE_URIS = listOf(
-        "openid",
-        "email",
-        "profile",
-        "https://www.googleapis.com/auth/gmail.send",
-        "https://www.googleapis.com/auth/gmail.readonly"
-    )
+    private val SCOPE_URIS: List<String> = GmailScopeSupport.REQUESTED_SCOPES
 
     private val GMAIL_SCOPES by lazy {
         SCOPE_URIS.map { Scope(it) }
@@ -123,7 +119,13 @@ object GmailOAuthManager {
                 if (token.isNullOrBlank()) {
                     GmailAuthOutcome.Failed("No Gmail OAuth access token returned by Google Play Services.")
                 } else {
-                    resolveProfileAndCache(token)
+                    val granted = result.grantedScopes.orEmpty()
+                    val modifyGranted = GmailScopeSupport.hasModifyScope(granted)
+                    resolveProfileAndCache(
+                        accessToken = token,
+                        grantedScopes = granted,
+                        hasModifyScope = modifyGranted
+                    )
                 }
             }
         } catch (e: CancellationException) {
@@ -140,7 +142,8 @@ object GmailOAuthManager {
     ): GmailAuthOutcome {
         if (dataIntent == null) {
             return GmailAuthOutcome.Failed(
-                "Gmail authorization was cancelled or blocked by Google (if you saw Error 403: access_denied, add that Gmail address under OAuth consent screen → Test users in Google Cloud)."
+                GmailScopeSupport.MODIFY_SCOPE_DECLINED_MESSAGE +
+                    " (If you saw Error 403: access_denied, add that Gmail address under Google Cloud Console → OAuth consent screen → Test users.)"
             )
         }
         return try {
@@ -149,9 +152,18 @@ object GmailOAuthManager {
                 .getAuthorizationResultFromIntent(dataIntent)
             val token = result.accessToken
             if (token.isNullOrBlank()) {
-                GmailAuthOutcome.Failed("Authorization completed without a Gmail access token.")
+                GmailAuthOutcome.Failed(
+                    "Authorization ended without a Gmail access token. " +
+                        "Reading/sending require Gmail permissions, and Archive/Mark Read require gmail.modify."
+                )
             } else {
-                resolveProfileAndCache(token)
+                val granted = result.grantedScopes.orEmpty()
+                val modifyGranted = GmailScopeSupport.hasModifyScope(granted)
+                resolveProfileAndCache(
+                    accessToken = token,
+                    grantedScopes = granted,
+                    hasModifyScope = modifyGranted
+                )
             }
         } catch (e: CancellationException) {
             throw e
@@ -161,16 +173,8 @@ object GmailOAuthManager {
         }
     }
 
-    internal fun formatOAuthFailureMessage(raw: String?): String {
-        val msg = raw?.trim().orEmpty()
-        val lower = msg.lowercase()
-        return when {
-            lower.contains("access_denied") || lower.contains("403") ->
-                "Access blocked by Google (Error 403: access_denied). Add this Gmail address as a Test User in Google Cloud → OAuth consent screen (Audience), or publish & verify the app."
-            msg.isNotBlank() -> msg
-            else -> "Gmail OAuth authorization failed"
-        }
-    }
+    internal fun formatOAuthFailureMessage(raw: String?): String =
+        GmailScopeSupport.formatOAuthFailureMessage(raw)
 
     suspend fun getFreshTokenSilently(
         context: Context,
@@ -204,26 +208,36 @@ object GmailOAuthManager {
         context: Context,
         expectedEmail: String,
         encryptedPersistedToken: String = "",
-        tokenExpiryEpochMs: Long = 0L
+        tokenExpiryEpochMs: Long = 0L,
+        knownHasModifyScope: Boolean = false
     ): GmailAuthOutcome {
-        val cached = getCachedToken(expectedEmail) ?: run {
-            if (encryptedPersistedToken.isNotBlank() && tokenExpiryEpochMs > System.currentTimeMillis() + 60_000L) {
-                TokenCipher.decrypt(encryptedPersistedToken).takeIf { it.isNotBlank() }
-            } else null
-        }
-        if (!cached.isNullOrBlank()) {
-            val check = resolveProfileAndCache(cached, existingExpiryMs = tokenExpiryEpochMs)
-            if (check is GmailAuthOutcome.Authorized) {
-                return check
+        // Re-request authorization when upgrading accounts missing gmail.modify scope
+        if (knownHasModifyScope) {
+            val cached = getCachedToken(expectedEmail) ?: run {
+                if (encryptedPersistedToken.isNotBlank() && tokenExpiryEpochMs > System.currentTimeMillis() + 60_000L) {
+                    TokenCipher.decrypt(encryptedPersistedToken).takeIf { it.isNotBlank() }
+                } else null
             }
-            invalidateToken(expectedEmail)
+            if (!cached.isNullOrBlank()) {
+                val check = resolveProfileAndCache(
+                    accessToken = cached,
+                    existingExpiryMs = tokenExpiryEpochMs,
+                    hasModifyScope = true
+                )
+                if (check is GmailAuthOutcome.Authorized) {
+                    return check
+                }
+                invalidateToken(expectedEmail)
+            }
         }
         return authorizeGmailAccount(context, targetEmail = expectedEmail)
     }
 
     private suspend fun resolveProfileAndCache(
         accessToken: String,
-        existingExpiryMs: Long = 0L
+        existingExpiryMs: Long = 0L,
+        grantedScopes: List<String> = emptyList(),
+        hasModifyScope: Boolean = false
     ): GmailAuthOutcome {
         val response = GmailApiClient.api.getProfile("Bearer $accessToken")
         return if (response.isSuccessful) {
@@ -260,7 +274,9 @@ object GmailOAuthManager {
                     displayName = displayName,
                     googleAccountId = googleAccountId,
                     photoUrl = photoUrl,
-                    expiryEpochMs = expiry
+                    expiryEpochMs = expiry,
+                    hasModifyScope = hasModifyScope,
+                    grantedScopes = grantedScopes
                 )
             }
         } else {

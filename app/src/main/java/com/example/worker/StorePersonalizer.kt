@@ -80,6 +80,28 @@ object StorePersonalizer {
         val inferredOpportunity: String
 
         when {
+            !matchingRow?.detectedIssues.isNullOrEmpty() && matchingRow?.status == DomainScrapeStatus.FOUND -> {
+                val primary = matchingRow.detectedIssues.first()
+                val secondary = matchingRow.detectedIssues.getOrNull(1)
+                inferredIssue = primary.lowercase(Locale.ROOT)
+                inferredError = secondary ?: primary
+                inferredBlocker = when {
+                    primary.contains("meta", ignoreCase = true) || primary.contains("title", ignoreCase = true) || primary.contains("H1", ignoreCase = true) ->
+                        "lower organic search clicks and missed high-intent shoppers"
+                    primary.contains("policy", ignoreCase = true) || primary.contains("FAQ", ignoreCase = true) ->
+                        "hesitation at checkout when buyers look for shipping or return clarity"
+                    else ->
+                        "friction on key store pages that reduces conversions"
+                }
+                inferredOpportunity = when {
+                    primary.contains("meta", ignoreCase = true) || primary.contains("title", ignoreCase = true) || primary.contains("H1", ignoreCase = true) ->
+                        "sharpening your homepage SEO headings and snippet to attract more qualified traffic"
+                    primary.contains("policy", ignoreCase = true) || primary.contains("FAQ", ignoreCase = true) ->
+                        "making trust, return policy, and FAQ answers easier to find before checkout"
+                    else ->
+                        "fixing these specific gaps to turn more visits into confirmed orders"
+                }
+            }
             matchingRow?.status == DomainScrapeStatus.ERROR -> {
                 val err = matchingRow.errorMessage?.trim()?.take(100)?.ifBlank { "a page-load error" }
                     ?: "a page-load error"

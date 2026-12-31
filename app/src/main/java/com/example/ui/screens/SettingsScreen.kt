@@ -41,14 +41,33 @@ import com.example.ui.components.LoadingStateBox
 import com.example.ui.components.SaaSCard
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Redeem
+import androidx.compose.material.icons.outlined.SupportAgent
 import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.WorkspacePremium
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.ui.platform.LocalContext
 import com.example.BuildConfig
+import com.example.data.model.PremiumEntitlement
 import com.example.ui.components.HelpHintBanner
+import com.example.ui.components.StatusPill
+import com.example.ui.theme.AmberContainerLight
+import com.example.ui.theme.AmberOnContainerLight
+import com.example.ui.theme.CobaltContainerLight
+import com.example.ui.theme.CobaltOnContainerLight
+import com.example.ui.theme.EmeraldContainerLight
+import com.example.ui.theme.EmeraldOnContainerLight
 import com.example.ui.theme.ThemeMode
 import com.example.ui.components.SectionHeader
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun SettingsScreen(
@@ -59,11 +78,25 @@ fun SettingsScreen(
     onSelectThemeMode: (ThemeMode) -> Unit = {},
     onSaveSettings: (UserSettings) -> Unit,
     onSignOut: () -> Unit,
+    onClearLocalData: () -> Unit = {},
     onNotify: (String) -> Unit = {},
+    premiumEntitlementState: UiState<PremiumEntitlement?> = UiState.Success(null),
+    isRedeemingCode: Boolean = false,
+    redeemFeedback: Pair<Boolean, String>? = null,
+    onRedeemCode: (String) -> Unit = {},
+    onClearRedeemFeedback: () -> Unit = {},
+    onEditProfile: () -> Unit = {},
+    isEmailVerified: Boolean = true,
+    isPhoneVerified: Boolean = false,
+    onVerifyEmail: () -> Unit = {},
+    onVerifyPhone: () -> Unit = {},
+    onOpenSupport: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val loaded = (settingsState as? UiState.Success)?.data
+    val entitlement = (premiumEntitlementState as? UiState.Success)?.data
+    val isPremiumActive = entitlement?.isCurrentlyActive() == true
 
     var displayName by remember { mutableStateOf(userDisplayName) }
     var dailyQuota by remember { mutableStateOf("200") }
@@ -74,7 +107,9 @@ fun SettingsScreen(
     var notifyComplete by remember { mutableStateOf(true) }
     var notifyError by remember { mutableStateOf(true) }
     var notifyAuth by remember { mutableStateOf(true) }
+    var redeemCodeInput by remember { mutableStateOf("") }
     var activeInfoPage by remember { mutableStateOf<PublicInfoPage?>(null) }
+    var showClearLocalDialog by remember { mutableStateOf(false) }
 
     activeInfoPage?.let { page ->
         PublicInfoScreen(
@@ -113,6 +148,122 @@ fun SettingsScreen(
         item {
             SaaSCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        com.example.ui.components.UserAvatar(
+                            avatarType = loaded?.avatarType.orEmpty(),
+                            avatarValue = loaded?.avatarValue.orEmpty(),
+                            fullName = loaded?.displayName?.ifBlank { userDisplayName } ?: userDisplayName,
+                            email = userEmail,
+                            size = 58.dp,
+                            borderWidth = 2.dp
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = loaded?.displayName?.ifBlank { userDisplayName } ?: userDisplayName,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            val roleText = loaded?.businessRole.orEmpty()
+                            if (roleText.isNotBlank()) {
+                                Text(
+                                    text = roleText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            val location = listOf(loaded?.city.orEmpty(), loaded?.country.orEmpty())
+                                .filter { it.isNotBlank() }
+                                .joinToString(", ")
+                            if (location.isNotBlank() || !loaded?.phoneNumber.isNullOrBlank()) {
+                                Text(
+                                    text = listOf(location, loaded?.phoneNumber.orEmpty())
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (!loaded?.website.isNullOrBlank()) {
+                                Text(
+                                    text = loaded?.website.orEmpty(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onEditProfile,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("settings_edit_profile_button")
+                        ) {
+                            Text("Edit Profile")
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        StatusPill(
+                            text = if (isEmailVerified) "Email Verified" else "Email Unverified",
+                            containerColor = if (isEmailVerified) EmeraldContainerLight else AmberContainerLight,
+                            contentColor = if (isEmailVerified) EmeraldOnContainerLight else AmberOnContainerLight
+                        )
+                        StatusPill(
+                            text = if (isPhoneVerified) "Phone Verified" else "Phone Unverified",
+                            containerColor = if (isPhoneVerified) EmeraldContainerLight else AmberContainerLight,
+                            contentColor = if (isPhoneVerified) EmeraldOnContainerLight else AmberOnContainerLight
+                        )
+                    }
+
+                    if (!isEmailVerified || !isPhoneVerified) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (!isEmailVerified) {
+                                OutlinedButton(
+                                    onClick = onVerifyEmail,
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("settings_verify_email_btn")
+                                ) {
+                                    Text("Verify Email")
+                                }
+                            }
+                            if (!isPhoneVerified) {
+                                OutlinedButton(
+                                    onClick = onVerifyPhone,
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("settings_verify_phone_btn")
+                                ) {
+                                    Text("Verify Phone")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            SaaSCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -135,6 +286,120 @@ fun SettingsScreen(
                             )
                         }
                     }
+                }
+            }
+        }
+
+        item {
+            SaaSCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.WorkspacePremium,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Premium & Redeem Code",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                        }
+                        StatusPill(
+                            text = if (isPremiumActive) entitlement?.tier.orEmpty().ifBlank { "PRO" } else "FREE",
+                            containerColor = if (isPremiumActive) EmeraldContainerLight else CobaltContainerLight,
+                            contentColor = if (isPremiumActive) EmeraldOnContainerLight else CobaltOnContainerLight
+                        )
+                    }
+
+                    if (isPremiumActive) {
+                        val exp = entitlement?.expiresAtEpochMs
+                        val expiryText = if (exp != null && exp > 0L) {
+                            val fmt = remember { SimpleDateFormat("MMM d, yyyy", Locale.getDefault()) }
+                            "Active until ${fmt.format(Date(exp))}"
+                        } else {
+                            "Active — no expiry date"
+                        }
+                        Text(
+                            text = expiryText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Text(
+                            text = "Enter an access code to unlock premium features. Codes are verified securely against Firestore.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = redeemCodeInput,
+                            onValueChange = {
+                                redeemCodeInput = it.uppercase(Locale.ROOT)
+                                if (redeemFeedback != null) onClearRedeemFeedback()
+                            },
+                            label = { Text("Redeem Code") },
+                            placeholder = { Text("Enter code") },
+                            singleLine = true,
+                            enabled = !isRedeemingCode,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_redeem_code_input")
+                        )
+                        Button(
+                            onClick = { onRedeemCode(redeemCodeInput) },
+                            enabled = redeemCodeInput.trim().length >= 6 && !isRedeemingCode,
+                            modifier = Modifier
+                                .height(52.dp)
+                                .testTag("settings_redeem_code_button")
+                        ) {
+                            if (isRedeemingCode) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.Redeem,
+                                    contentDescription = "Redeem code",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Redeem")
+                            }
+                        }
+                    }
+
+                    if (redeemFeedback != null) {
+                        val (ok, msg) = redeemFeedback
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (ok) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("settings_redeem_feedback")
+                        )
+                    }
+
+                    HelpHintBanner(
+                        text = "Codes are hashed with SHA-256 and checked for expiry, max uses, and single redemption per account."
+                    )
                 }
             }
         }
@@ -305,6 +570,44 @@ fun SettingsScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text(
+                                text = "Local Data & Cache",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                            Text(
+                                text = "Clear locally displayed contacts, campaigns, activity/history, and app cache on this device. You will stay logged in and your account and cloud data remain intact.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedButton(
+                                onClick = { showClearLocalDialog = true },
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("settings_clear_local_data_button")
+                            ) {
+                                Icon(
+                                    Icons.Outlined.DeleteSweep,
+                                    contentDescription = "Clear or reset local data",
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Clear / Reset data", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    SaaSCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
                                 text = "Updates & Backup",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
                             )
@@ -340,29 +643,31 @@ fun SettingsScreen(
                                 }
                                 OutlinedButton(
                                     onClick = {
-                                        val backupJson = """
-                                            {
-                                              "app": "EmailScoutier",
-                                              "version": "${BuildConfig.VERSION_NAME}",
-                                              "versionCode": ${BuildConfig.VERSION_CODE},
-                                              "displayName": "${displayName.replace("\"", "\\\"")}",
-                                              "dailySendQuota": ${(dailyQuota.toLongOrNull() ?: 200L).coerceIn(1L, 5000L)},
-                                              "defaultSendIntervalSec": ${(defaultInterval.toLongOrNull() ?: 15L).coerceIn(3L, 3600L)},
-                                              "unsubscribeFooterEnabled": $footerEnabled,
-                                              "unsubscribeFooterText": "${footerText.replace("\"", "\\\"").replace("\n", "\\n")}",
-                                              "themeMode": "${themeMode.name}",
-                                              "notifyCampaignStart": $notifyStart,
-                                              "notifyCampaignComplete": $notifyComplete,
-                                              "notifyCampaignError": $notifyError,
-                                              "notifyGmailAuth": $notifyAuth
-                                            }
-                                        """.trimIndent()
+                                        val backupJson = JSONObject().apply {
+                                            put("app", "EmailScoutier")
+                                            put("version", BuildConfig.VERSION_NAME)
+                                            put("versionCode", BuildConfig.VERSION_CODE)
+                                            put("displayName", displayName.trim())
+                                            put("dailySendQuota", (dailyQuota.toLongOrNull() ?: 200L).coerceIn(1L, 5000L))
+                                            put("defaultSendIntervalSec", (defaultInterval.toLongOrNull() ?: 15L).coerceIn(3L, 3600L))
+                                            put("unsubscribeFooterEnabled", footerEnabled)
+                                            put("unsubscribeFooterText", footerText.trim())
+                                            put("themeMode", themeMode.name)
+                                            put("notifyCampaignStart", notifyStart)
+                                            put("notifyCampaignComplete", notifyComplete)
+                                            put("notifyCampaignError", notifyError)
+                                            put("notifyGmailAuth", notifyAuth)
+                                        }.toString(2)
                                         val share = Intent(Intent.ACTION_SEND).apply {
                                             type = "application/json"
                                             putExtra(Intent.EXTRA_SUBJECT, "EmailScoutier Settings Backup")
                                             putExtra(Intent.EXTRA_TEXT, backupJson)
                                         }
-                                        context.startActivity(Intent.createChooser(share, "Export settings backup"))
+                                        try {
+                                            context.startActivity(Intent.createChooser(share, "Export settings backup"))
+                                        } catch (_: Exception) {
+                                            onNotify("No app available to export settings backup.")
+                                        }
                                     },
                                     modifier = Modifier
                                         .weight(1f)
@@ -413,11 +718,55 @@ fun SettingsScreen(
                                     Text("Terms")
                                 }
                             }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            OutlinedButton(
+                                onClick = onOpenSupport,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("settings_open_support_btn")
+                            ) {
+                                Icon(Icons.Outlined.SupportAgent, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Customer Assistant & Support")
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showClearLocalDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearLocalDialog = false },
+            title = { Text("Clear / Reset local data?") },
+            text = {
+                Text(
+                    "This clears local contacts, campaigns, activity/history, scraper results, and app cache on this device. You will stay logged in, and your account and cloud/Firestore data will not be deleted."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearLocalDialog = false
+                        onClearLocalData()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_clear_local_data_button")
+                ) {
+                    Text("Clear Local Data")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearLocalDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -55,8 +58,12 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import com.example.ai.ChatHistoryTurn
+import com.example.ai.GeminiAiService
 import com.example.data.local.BotAuditRecord
+import com.example.ui.theme.LocalIsDarkTheme
 import com.example.data.model.Contact
 import com.example.data.model.ContactList
 import com.example.data.model.GmailAccount
@@ -96,6 +103,7 @@ private data class ChatMessageItem(
     val isUser: Boolean,
     val title: String = "",
     val text: String,
+    val badge: String? = null,
     val suggestedCta: String? = null,
     val pendingAction: PendingOperatorAction? = null,
     val showAccountSelector: Boolean = false,
@@ -124,6 +132,7 @@ fun AiAssistantScreen(
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val isDarkTheme = LocalIsDarkTheme.current
 
     val connectedAccounts = remember(gmailAccounts) {
         gmailAccounts
@@ -138,12 +147,15 @@ fun AiAssistantScreen(
             }
     }
 
+    val geminiService = remember { GeminiAiService() }
+
     val messages = remember {
         mutableStateListOf(
             ChatMessageItem(
                 isUser = false,
-                title = "Outreach Operator (Local Mode)",
-                text = "I can operate EmailScoutier directly through internal actions — always confirming before sending emails, clearing history, or exporting.\n\nTry \"scout 1000\", \"scrape example.com\", \"check replies\", \"import contacts\", \"clear activity\", or \"export contacts\".",
+                title = "Outreach Operator & AI Assistant",
+                text = "Ask me any outreach question, paste a draft, or run confirmed app commands.\n\nTry \"scout 1000\", \"scrape example.com\", \"check replies\", \"import contacts\", \"clear activity\", or ask about any scanned store.",
+                badge = "Gemini + Local",
                 quickChoices = listOf(
                     OperatorChoice("Scout 1000", "scout 1000"),
                     OperatorChoice("Check replies", "check replies"),
@@ -159,10 +171,14 @@ fun AiAssistantScreen(
     var inputText by remember { mutableStateOf("") }
     var isThinking by remember { mutableStateOf(false) }
     var thinkingLabel by remember { mutableStateOf("Thinking...") }
+    var aiStatusNote by remember {
+        mutableStateOf("Gemini AI (Firebase AI Logic) active with automatic Local Engine fallback. App actions always ask confirmation before sending, clearing, or exporting.")
+    }
     var showClearDialog by remember { mutableStateOf(false) }
     var showAuditDialog by remember { mutableStateOf(false) }
 
-    val responseCache = remember { mutableMapOf<String, com.example.worker.OperatorTurnResult>() }
+    val responseCache = remember { mutableMapOf<String, com.example.ai.ChatAiOutcome>() }
+    var sessionMemory by remember { mutableStateOf(com.example.worker.AgentSessionMemory()) }
 
     var activeScoutDraft by remember { mutableStateOf<ScoutCampaignPlan?>(null) }
     var activeScoutStage by remember { mutableStateOf<ScoutDraftStage?>(null) }
@@ -206,23 +222,26 @@ fun AiAssistantScreen(
         val prompt = rawText.trim()
         if (prompt.isNotBlank() && !isThinking) {
             inputText = ""
+            val historySnapshot = messages.takeLast(8).map { ChatHistoryTurn(it.isUser, it.text) }
             messages.add(ChatMessageItem(isUser = true, text = prompt))
             isThinking = true
             thinkingLabel = "Thinking..."
             scope.launch {
-                val canCache = activeScoutDraft == null &&
-                    !prompt.lowercase(Locale.ROOT).startsWith("scout") &&
-                    !prompt.lowercase(Locale.ROOT).contains("check repl")
-                val cacheKey = prompt.lowercase(Locale.ROOT)
-                val cachedResult = if (canCache) responseCache[cacheKey] else null
+                val msgId = UUID.randomUUID().toString()
+                var addedStreamingBubble = false
+                try {
+                    val canCache = activeScoutDraft == null &&
+                        !prompt.lowercase(Locale.ROOT).startsWith("scout") &&
+                        !prompt.lowercase(Locale.ROOT).contains("check repl")
+                    val cacheKey = "${prompt.lowercase(Locale.ROOT)}|${sessionMemory.lastDomain.orEmpty()}"
+                    val cachedOutcome = if (canCache) responseCache[cacheKey] else null
 
-                val result = if (cachedResult != null) {
-                    thinkingLabel = "Instant cached reply..."
-                    cachedResult
-                } else {
-                    thinkingLabel = "Analyzing locally..."
-                    withContext(Dispatchers.Default) {
-                        AgentOperatorEngine.handleCommand(
+                    val outcome = if (cachedOutcome != null) {
+                        thinkingLabel = "Instant cached reply..."
+                        cachedOutcome
+                    } else {
+                        thinkingLabel = "Generating reply..."
+                        geminiService.handleChatTurn(
                             rawInput = prompt,
                             activeScoutDraft = activeScoutDraft,
                             activeScoutStage = activeScoutStage,
@@ -230,84 +249,172 @@ fun AiAssistantScreen(
                             defaultListId = "ALL_ACTIVE",
                             defaultListName = "All Active Contacts",
                             syncedUnreadCount = syncedInboxUnreadCount,
-                            syncedRepliesCount = syncedReplyThreadsCount
-                        )
-                    }.also { computed ->
-                        if (canCache && computed.pendingAction == null && computed.navigateImmediately == null) {
-                            if (responseCache.size >= 40) {
-                                responseCache.remove(responseCache.keys.first())
+                            syncedRepliesCount = syncedReplyThreadsCount,
+                            scrapeRows = scrapeRows,
+                            contacts = contacts,
+                            memory = sessionMemory,
+                            recentHistory = historySnapshot,
+                            onPartialGeminiText = { partial ->
+                                scope.launch(Dispatchers.Main.immediate) {
+                                    if (!addedStreamingBubble) {
+                                        addedStreamingBubble = true
+                                        messages.add(
+                                            ChatMessageItem(
+                                                id = msgId,
+                                                isUser = false,
+                                                title = "Gemini AI Assistant",
+                                                text = partial,
+                                                badge = "Gemini"
+                                            )
+                                        )
+                                    } else {
+                                        val idx = messages.indexOfFirst { it.id == msgId }
+                                        if (idx >= 0) {
+                                            messages[idx] = messages[idx].copy(text = partial)
+                                        }
+                                    }
+                                }
                             }
-                            responseCache[cacheKey] = computed
+                        ).also { computed ->
+                            if (canCache &&
+                                !computed.usedGemini &&
+                                computed.turnResult.pendingAction == null &&
+                                computed.turnResult.navigateImmediately == null &&
+                                computed.turnResult.nextMemory?.lastDraftText == null
+                            ) {
+                                if (responseCache.size >= 40) {
+                                    responseCache.remove(responseCache.keys.first())
+                                }
+                                responseCache[cacheKey] = computed
+                            }
                         }
                     }
-                }
 
-                activeScoutDraft = result.nextScoutDraft
-                activeScoutStage = result.nextScoutStage
-                if (result.nextScoutDraft != null && result.nextScoutStage == ScoutDraftStage.AWAITING_ACCOUNTS_AND_QUOTA) {
-                    pickedAccountIds = result.nextScoutDraft.selectedAccountIds.toSet()
-                    pickedQuota = result.nextScoutDraft.perAccountLimit
-                }
+                    if (outcome.fallbackReason != null) {
+                        aiStatusNote = outcome.fallbackReason
+                    } else if (outcome.usedGemini) {
+                        aiStatusNote = "Connected to Firebase AI Logic (${outcome.modelUsed}). Confirmed operator actions stay on-device."
+                    }
 
-                val fullText = result.message
-                val msgId = UUID.randomUUID().toString()
-                val cacheBadgeTitle = if (cachedResult != null) "${result.title} · cached" else result.title
-                val shouldStream = fullText.length > 48 && result.pendingAction == null && result.navigateImmediately == null
+                    val result = outcome.turnResult
+                    result.nextMemory?.let { sessionMemory = it }
+                    activeScoutDraft = result.nextScoutDraft
+                    activeScoutStage = result.nextScoutStage
+                    if (result.nextScoutDraft != null && result.nextScoutStage == ScoutDraftStage.AWAITING_ACCOUNTS_AND_QUOTA) {
+                        pickedAccountIds = result.nextScoutDraft.selectedAccountIds.toSet()
+                        pickedQuota = result.nextScoutDraft.perAccountLimit
+                    }
 
-                if (shouldStream) {
-                    messages.add(
-                        ChatMessageItem(
-                            id = msgId,
-                            isUser = false,
-                            title = cacheBadgeTitle,
-                            text = "",
-                            suggestedCta = result.suggestedCta
-                        )
-                    )
-                    val chunkSize = (fullText.length / 12).coerceIn(14, 42)
-                    var shown = 0
-                    while (shown < fullText.length) {
-                        shown = (shown + chunkSize).coerceAtMost(fullText.length)
-                        val idx = messages.indexOfFirst { it.id == msgId }
-                        if (idx >= 0) {
-                            messages[idx] = messages[idx].copy(text = fullText.substring(0, shown))
+                    val fullText = result.message
+                    val modeBadge = when {
+                        cachedOutcome != null -> "${outcome.modelUsed} · cached"
+                        outcome.fallbackReason != null -> "Local Fallback"
+                        else -> outcome.modelUsed
+                    }
+
+                    if (addedStreamingBubble) {
+                        val finalIdx = messages.indexOfFirst { it.id == msgId }
+                        if (finalIdx >= 0) {
+                            messages[finalIdx] = messages[finalIdx].copy(
+                                title = result.title,
+                                text = fullText,
+                                badge = modeBadge,
+                                suggestedCta = result.suggestedCta,
+                                pendingAction = result.pendingAction,
+                                showAccountSelector = result.showAccountSelector,
+                                showQuotaChoices = result.showQuotaChoices,
+                                showPlanActions = result.showPlanActions,
+                                quickChoices = result.quickChoices
+                            )
                         }
-                        delay(16L)
+                    } else {
+                        val shouldStreamLocally = fullText.length > 48 &&
+                            result.pendingAction == null &&
+                            result.navigateImmediately == null
+                        if (shouldStreamLocally) {
+                            messages.add(
+                                ChatMessageItem(
+                                    id = msgId,
+                                    isUser = false,
+                                    title = result.title,
+                                    text = "",
+                                    badge = modeBadge,
+                                    suggestedCta = result.suggestedCta
+                                )
+                            )
+                            val chunkSize = (fullText.length / 12).coerceIn(14, 42)
+                            var shown = 0
+                            while (shown < fullText.length) {
+                                shown = (shown + chunkSize).coerceAtMost(fullText.length)
+                                val idx = messages.indexOfFirst { it.id == msgId }
+                                if (idx >= 0) {
+                                    messages[idx] = messages[idx].copy(text = fullText.substring(0, shown))
+                                }
+                                delay(16L)
+                            }
+                            val finalIdx = messages.indexOfFirst { it.id == msgId }
+                            if (finalIdx >= 0) {
+                                messages[finalIdx] = messages[finalIdx].copy(
+                                    showAccountSelector = result.showAccountSelector,
+                                    showQuotaChoices = result.showQuotaChoices,
+                                    showPlanActions = result.showPlanActions,
+                                    quickChoices = result.quickChoices
+                                )
+                            }
+                        } else {
+                            messages.add(
+                                ChatMessageItem(
+                                    id = msgId,
+                                    isUser = false,
+                                    title = result.title,
+                                    text = fullText,
+                                    badge = modeBadge,
+                                    suggestedCta = result.suggestedCta,
+                                    pendingAction = result.pendingAction,
+                                    showAccountSelector = result.showAccountSelector,
+                                    showQuotaChoices = result.showQuotaChoices,
+                                    showPlanActions = result.showPlanActions,
+                                    quickChoices = result.quickChoices
+                                )
+                            )
+                        }
                     }
-                    val finalIdx = messages.indexOfFirst { it.id == msgId }
-                    if (finalIdx >= 0) {
-                        messages[finalIdx] = messages[finalIdx].copy(
-                            showAccountSelector = result.showAccountSelector,
-                            showQuotaChoices = result.showQuotaChoices,
-                            showPlanActions = result.showPlanActions,
-                            quickChoices = result.quickChoices
+
+                    result.auditAction?.let {
+                        val status = if (result.pendingAction != null) "Planned" else if (result.navigateImmediately != null) "Executed" else "Info"
+                        operatorCallbacks.onRecordAudit(it, prompt.take(120), status)
+                    }
+                    result.navigateImmediately?.let { target ->
+                        operatorCallbacks.onNavigate(target)
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val fallback = withContext(Dispatchers.Default) {
+                        AgentOperatorEngine.handleCommand(
+                            rawInput = prompt,
+                            activeScoutDraft = activeScoutDraft,
+                            activeScoutStage = activeScoutStage,
+                            connectedAccounts = connectedAccounts,
+                            scrapeRows = scrapeRows,
+                            contacts = contacts,
+                            memory = sessionMemory
                         )
                     }
-                } else {
+                    fallback.nextMemory?.let { sessionMemory = it }
+                    aiStatusNote = GeminiAiService.humanizeFailureReason(e)
                     messages.add(
                         ChatMessageItem(
-                            id = msgId,
                             isUser = false,
-                            title = cacheBadgeTitle,
-                            text = fullText,
-                            suggestedCta = result.suggestedCta,
-                            pendingAction = result.pendingAction,
-                            showAccountSelector = result.showAccountSelector,
-                            showQuotaChoices = result.showQuotaChoices,
-                            showPlanActions = result.showPlanActions,
-                            quickChoices = result.quickChoices
+                            title = fallback.title,
+                            text = fallback.message,
+                            badge = "Local Fallback",
+                            quickChoices = fallback.quickChoices
                         )
                     )
+                } finally {
+                    isThinking = false
                 }
-
-                result.auditAction?.let {
-                    val status = if (result.pendingAction != null) "Planned" else if (result.navigateImmediately != null) "Executed" else "Info"
-                    operatorCallbacks.onRecordAudit(it, prompt.take(120), status)
-                }
-                result.navigateImmediately?.let { target ->
-                    operatorCallbacks.onNavigate(target)
-                }
-                isThinking = false
             }
         }
     }
@@ -392,9 +499,7 @@ fun AiAssistantScreen(
                     }
                 }
             )
-            HelpHintBanner(
-                text = "Local operator mode: instant on-device commands with response cache and streaming text (no API keys stored; Firebase AI Logic / Gemini is not enabled in this build). Always confirms before sending, clearing, or exporting."
-            )
+            HelpHintBanner(text = aiStatusNote)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -444,8 +549,20 @@ fun AiAssistantScreen(
                             bottomStart = if (msg.isUser) 16.dp else 4.dp,
                             bottomEnd = if (msg.isUser) 4.dp else 16.dp
                         ),
-                        color = if (msg.isUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                        tonalElevation = if (msg.isUser) 0.dp else 1.dp,
+                        color = if (msg.isUser) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        },
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (msg.isUser) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = if (isDarkTheme) 0.42f else 0.28f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            }
+                        ),
+                        tonalElevation = 0.dp,
                         modifier = Modifier.widthIn(max = 560.dp)
                     ) {
                         Column(
@@ -458,12 +575,20 @@ fun AiAssistantScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = msg.title,
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = msg.title,
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        msg.badge?.takeIf { it.isNotBlank() }?.let { badgeLabel ->
+                                            Text(
+                                                text = badgeLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
                                     IconButton(
                                         onClick = {
                                             clipboard.setText(AnnotatedString(msg.text))
@@ -646,8 +771,12 @@ fun AiAssistantScreen(
         }
 
         Surface(
-            tonalElevation = 2.dp,
-            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+            color = MaterialTheme.colorScheme.surface.copy(alpha = if (isDarkTheme) 0.82f else 0.92f),
+            border = BorderStroke(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDarkTheme) 0.38f else 0.65f)
+            ),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -662,6 +791,14 @@ fun AiAssistantScreen(
                     onValueChange = { inputText = it },
                     placeholder = { Text("Command: scout 1000, scrape site.com, check replies...") },
                     maxLines = 3,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            if (inputText.isNotBlank() && !isThinking) {
+                                sendPrompt(inputText)
+                            }
+                        }
+                    ),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("assistant_prompt_input")
@@ -745,8 +882,9 @@ fun AiAssistantScreen(
                         messages.add(
                             ChatMessageItem(
                                 isUser = false,
-                                title = "Outreach Operator (Local Mode)",
-                                text = "Chat cleared. Type a command like \"scout 1000\" or tap a shortcut above."
+                                title = "Outreach Operator & AI Assistant",
+                                text = "Chat cleared. Type any question or command like \"scout 1000\" or tap a shortcut above.",
+                                badge = "Gemini + Local"
                             )
                         )
                     },

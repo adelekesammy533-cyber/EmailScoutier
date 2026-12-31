@@ -105,6 +105,21 @@ data class UserSettings(
     val notifyGmailAuth: Boolean = true,
     val unsubscribeFooterEnabled: Boolean = true,
     val unsubscribeFooterText: String = "If you prefer not to receive future emails, simply reply with UNSUBSCRIBE.",
+    val profileCompleted: Boolean = false,
+    val phoneNumber: String = "",
+    val country: String = "",
+    val city: String = "",
+    val businessRole: String = "",
+    val website: String = "",
+    val avatarType: String = "",
+    val avatarValue: String = "",
+    val avatarUpdatedAtMs: Long = 0L,
+    val verificationGateEnforced: Boolean = false,
+    val emailVerified: Boolean = false,
+    val emailVerifiedAtMs: Long = 0L,
+    val phoneVerified: Boolean = false,
+    val phoneVerifiedNumber: String = "",
+    val phoneVerifiedAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -123,6 +138,7 @@ data class GmailAccount(
     val tokenExpiryEpochMs: Long = 0L,
     val status: String = GmailAccountStatus.CONNECTED.name,
     val defaultAccount: Boolean = false,
+    val hasModifyScope: Boolean = false,
     val dailySentCount: Long = 0L,
     val dailyLimit: Long = 200L,
     val totalSentCount: Long = 0L,
@@ -267,3 +283,23 @@ data class AppNotification(
     val notificationType: NotificationType
         get() = NotificationType.fromRaw(type)
 }
+
+@Keep
+@IgnoreExtraProperties
+data class PremiumEntitlement(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val tier: String = "FREE",
+    val active: Boolean = false,
+    val redeemedCodeHash: String = "",
+    val expiresAtEpochMs: Long? = null,
+    @ServerTimestamp val redeemedAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun isCurrentlyActive(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!active || tier.equals("FREE", ignoreCase = true)) return false
+        val exp = expiresAtEpochMs
+        return exp == null || exp <= 0L || nowMs <= exp
+    }
+}
+

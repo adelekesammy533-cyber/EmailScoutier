@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Mail
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.outlined.Analytics
@@ -60,6 +61,7 @@ import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SupportAgent
 import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.Badge
@@ -97,6 +99,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -112,9 +116,17 @@ import com.example.data.auth.signOut
 import com.example.data.local.DashboardHistoryPrefs
 import com.example.data.local.HistoryClearState
 import com.example.data.model.Campaign
+import com.example.data.model.Contact
+import com.example.data.model.ContactSource
+import com.example.data.model.ContactStatus
 import com.example.data.model.UiState
+import com.example.data.remote.GmailApiClient
 import com.example.data.remote.GmailOAuthManager
+import com.example.data.remote.InboxThreadItem
 import com.example.scraper.BulkEmailScraper
+import com.example.scraper.DomainScrapeRow
+import com.example.scraper.DomainScrapeStatus
+import com.example.search.GlobalSearchTarget
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.example.ui.screens.AgentOperatorCallbacks
@@ -125,10 +137,19 @@ import com.example.ui.screens.CampaignsScreen
 import com.example.ui.screens.ContactsScreen
 import com.example.ui.screens.CsvImportScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.GlobalSearchDialog
 import com.example.ui.screens.GmailAccountsScreen
 import com.example.ui.screens.GmailInboxScreen
+import com.example.profile.ProfileValidator
+import com.example.ui.components.FrostedCircleIconButton
+import com.example.ui.components.UserAvatar
+import com.example.ui.components.blueHeaderGradientBrush
 import com.example.ui.screens.NotificationsScreen
+import com.example.ui.screens.ProfileEditDialog
+import com.example.ui.screens.CustomerSupportScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SplitSendDialog
+import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.ThemeMode
 import com.example.ui.viewmodel.EmailScoutierViewModel
 import com.example.worker.CampaignProTools
@@ -136,6 +157,7 @@ import com.example.worker.OperatorClearTarget
 import com.example.worker.OperatorExportType
 import com.example.worker.OperatorScreenTarget
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 enum class AppDestination(
     val title: String,
@@ -153,6 +175,7 @@ enum class AppDestination(
     AI_ASSISTANT("AI Assistant", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome, false),
     ANALYTICS("Analytics", Icons.Filled.Analytics, Icons.Outlined.Analytics, true),
     NOTIFICATIONS("Notifications", Icons.Filled.Notifications, Icons.Outlined.NotificationsNone, false),
+    CUSTOMER_SUPPORT("Help & Support", Icons.Filled.SupportAgent, Icons.Outlined.SupportAgent, false),
     SETTINGS("Settings", Icons.Filled.Settings, Icons.Outlined.Settings, true)
 }
 
@@ -160,8 +183,13 @@ enum class AppDestination(
 @Composable
 fun MainAppShell(
     viewModel: EmailScoutierViewModel,
+    userId: String,
     userDisplayName: String,
-    userEmail: String
+    userEmail: String,
+    authEmailVerified: Boolean = true,
+    authPhoneNumber: String = "",
+    onEmailVerifiedInSettings: () -> Unit = {},
+    onPhoneVerifiedInSettings: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -188,12 +216,37 @@ fun MainAppShell(
     val directEmailFeedback by viewModel.directEmailFeedback.collectAsStateWithLifecycle()
     val csvWizard by viewModel.csvWizard.collectAsStateWithLifecycle()
     val bulkScraperState by viewModel.bulkScraper.collectAsStateWithLifecycle()
+    val premiumEntitlementState by viewModel.premiumEntitlementState.collectAsStateWithLifecycle()
+    val isRedeemingCode by viewModel.isRedeemingCode.collectAsStateWithLifecycle()
+    val redeemFeedback by viewModel.redeemFeedback.collectAsStateWithLifecycle()
+    val isSavingProfile by viewModel.isSavingProfile.collectAsStateWithLifecycle()
+    val profileSaveError by viewModel.profileSaveError.collectAsStateWithLifecycle()
+    val assistantConfigState by viewModel.assistantConfigState.collectAsStateWithLifecycle()
+    val supportMessagesState by viewModel.supportMessagesState.collectAsStateWithLifecycle()
+    val adminRequestsState by viewModel.adminRequestsState.collectAsStateWithLifecycle()
+    val isSubmittingSupport by viewModel.isSubmittingSupport.collectAsStateWithLifecycle()
+    val supportSubmitFeedback by viewModel.supportSubmitFeedback.collectAsStateWithLifecycle()
+    val isSubmittingAdminRequest by viewModel.isSubmittingAdminRequest.collectAsStateWithLifecycle()
+    val adminRequestSubmitFeedback by viewModel.adminRequestSubmitFeedback.collectAsStateWithLifecycle()
+    val isDarkTheme = LocalIsDarkTheme.current
 
     var syncedInboxUnreadCount by remember { mutableStateOf<Int?>(null) }
     var syncedReplyThreadsCount by remember { mutableStateOf<Int?>(null) }
 
+    var showGlobalSearch by remember { mutableStateOf(false) }
+    var showSplitSendDialog by remember { mutableStateOf(false) }
+    var showProfileEditDialog by remember { mutableStateOf(false) }
+    var showEmailVerifyDialog by remember { mutableStateOf(false) }
+    var showPhoneVerifyDialog by remember { mutableStateOf(false) }
+    var splitSendPreloadedContacts by remember { mutableStateOf<List<Contact>?>(null) }
+    var pendingContactSearchQuery by remember { mutableStateOf("") }
+    var pendingInboxThread by remember { mutableStateOf<InboxThreadItem?>(null) }
+    var cachedInboxThreads by remember { mutableStateOf<List<InboxThreadItem>>(emptyList()) }
+
     val historyPrefs = remember(context) { DashboardHistoryPrefs(context.applicationContext) }
-    val currentUid = remember(userEmail) { Firebase.auth.currentUser?.uid ?: userEmail }
+    val currentUid = remember(userId, userEmail) {
+        userId.ifBlank { Firebase.auth.currentUser?.uid ?: userEmail }
+    }
     val historyClearState by remember(historyPrefs, currentUid) {
         historyPrefs.observeHistoryClearState(currentUid)
     }.collectAsStateWithLifecycle(initialValue = HistoryClearState())
@@ -202,6 +255,9 @@ fun MainAppShell(
     }.collectAsStateWithLifecycle(initialValue = emptyMap())
     val campaignSubjectBs by remember(historyPrefs, currentUid) {
         historyPrefs.observeAllCampaignSubjectBs(currentUid)
+    }.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val splitBatchMap by remember(historyPrefs, currentUid) {
+        historyPrefs.observeSplitBatchMap(currentUid)
     }.collectAsStateWithLifecycle(initialValue = emptyMap())
     val storedThemeMode by remember(historyPrefs) {
         historyPrefs.observeThemeMode()
@@ -269,9 +325,27 @@ fun MainAppShell(
     val notifications = (notificationsState as? UiState.Success)?.data.orEmpty()
     val unreadNotifCount = notifications.count { !it.read }
     val contactLists = (contactListsState as? UiState.Success)?.data.orEmpty()
-    val contacts = (contactsState as? UiState.Success)?.data.orEmpty()
     val gmailAccounts = (gmailAccountsState as? UiState.Success)?.data.orEmpty()
-    val campaigns = (campaignsState as? UiState.Success)?.data.orEmpty()
+
+    val visibleContactsState = remember(contactsState, historyClearState.localResetAtMs) {
+        when (val st = contactsState) {
+            is UiState.Success -> UiState.Success(
+                st.data.filter { historyClearState.isVisibleAfterLocalReset(it.createdAt?.toDate()?.time) }
+            )
+            else -> st
+        }
+    }
+    val visibleCampaignsState = remember(campaignsState, historyClearState.localResetAtMs) {
+        when (val st = campaignsState) {
+            is UiState.Success -> UiState.Success(
+                st.data.filter { historyClearState.isVisibleAfterLocalReset(it.createdAt?.toDate()?.time) }
+            )
+            else -> st
+        }
+    }
+
+    val contacts = (visibleContactsState as? UiState.Success)?.data.orEmpty()
+    val campaigns = (visibleCampaignsState as? UiState.Success)?.data.orEmpty()
     val defaultInterval = (settingsState as? UiState.Success)?.data?.defaultSendIntervalSec ?: 15L
     val currentSettings = (settingsState as? UiState.Success)?.data
     val unsubscribeFooterEnabled = currentSettings?.unsubscribeFooterEnabled ?: true
@@ -283,6 +357,30 @@ fun MainAppShell(
             selectedCampaignId = null
         }
         currentDestination = dest
+    }
+
+    LaunchedEffect(showGlobalSearch) {
+        if (showGlobalSearch) {
+            val localSentLogs = runCatching { viewModel.fetchAllSentCampaignLogs() }.getOrDefault(emptyList())
+            if (localSentLogs.isNotEmpty()) {
+                val namesById = campaigns.associate { it.id to it.name }
+                val subjectsById = campaigns.associate { it.id to it.subject }
+                val primarySender = gmailAccounts.firstOrNull { it.defaultAccount }?.email
+                    ?: gmailAccounts.firstOrNull()?.email
+                    ?: ""
+                val mergedSent = GmailApiClient.mergeAndDedupeSentItems(
+                    gmailThreads = emptyList(),
+                    campaignLogs = localSentLogs,
+                    campaignNamesById = namesById,
+                    campaignSubjectsById = subjectsById,
+                    accountEmail = primarySender
+                )
+                val existingKeys = cachedInboxThreads.map { it.latestMessageId.ifBlank { it.threadId } }.toSet()
+                cachedInboxThreads = (cachedInboxThreads + mergedSent.filter {
+                    it.latestMessageId.ifBlank { it.threadId } !in existingKeys
+                }).sortedByDescending { it.timestampMs }
+            }
+        }
     }
 
     val performSignOut: () -> Unit = {
@@ -297,168 +395,211 @@ fun MainAppShell(
                 snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 topBar = {
-                    TopAppBar(
-                        windowInsets = WindowInsets.statusBars,
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = MaterialTheme.colorScheme.surface
-                        ),
-                        navigationIcon = {
-                            IconButton(
-                                onClick = {
-                                    if (isExpandedLayout) {
-                                        railExpanded = !railExpanded
-                                    } else {
-                                        scope.launch { drawerState.open() }
+                    val headerBrush = remember(isDarkTheme) { blueHeaderGradientBrush(isDarkTheme) }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(headerBrush)
+                    ) {
+                        TopAppBar(
+                            windowInsets = WindowInsets.statusBars,
+                            colors = TopAppBarDefaults.topAppBarColors(
+                                containerColor = Color.Transparent,
+                                titleContentColor = Color.White,
+                                navigationIconContentColor = Color.White,
+                                actionIconContentColor = Color.White
+                            ),
+                            navigationIcon = {
+                                FrostedCircleIconButton(
+                                    onClick = {
+                                        if (isExpandedLayout) {
+                                            railExpanded = !railExpanded
+                                        } else {
+                                            scope.launch { drawerState.open() }
+                                        }
+                                    },
+                                    contentDescription = "Open navigation menu",
+                                    modifier = Modifier.testTag("topbar_menu_button")
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Menu,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            },
+                            title = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(start = 4.dp)
+                                ) {
+                                    Image(
+                                        painter = painterResource(id = R.drawable.img_app_icon_emblem),
+                                        contentDescription = "EmailScoutier logo",
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(RoundedCornerShape(7.dp)),
+                                        contentScale = ContentScale.Crop
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = currentDestination.title,
+                                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            },
+                            actions = {
+                                FrostedCircleIconButton(
+                                    onClick = { showGlobalSearch = true },
+                                    contentDescription = "Search everything",
+                                    modifier = Modifier.testTag("topbar_search_contacts_button")
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Search,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                FrostedCircleIconButton(
+                                    onClick = { navigateTo(AppDestination.NOTIFICATIONS) },
+                                    contentDescription = "Notifications",
+                                    modifier = Modifier.testTag("topbar_notifications_button")
+                                ) {
+                                    BadgedBox(
+                                        badge = {
+                                            if (unreadNotifCount > 0) {
+                                                Badge {
+                                                    Text(
+                                                        text = if (unreadNotifCount > 99) "99+" else unreadNotifCount.toString()
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.NotificationsNone,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp)
+                                        )
                                     }
-                                },
-                                modifier = Modifier.testTag("topbar_menu_button")
-                            ) {
-                                Icon(Icons.Outlined.Menu, contentDescription = "Open navigation menu")
-                            }
-                        },
-                        title = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.img_app_icon_emblem),
-                                    contentDescription = "EmailScoutier logo",
-                                    modifier = Modifier
-                                        .size(28.dp)
-                                        .clip(RoundedCornerShape(7.dp)),
-                                    contentScale = ContentScale.Crop
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = currentDestination.title,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        },
-                        actions = {
-                            IconButton(
-                                onClick = { navigateTo(AppDestination.CONTACTS) },
-                                modifier = Modifier.testTag("topbar_search_contacts_button")
-                            ) {
-                                Icon(Icons.Outlined.Search, contentDescription = "Search contacts")
-                            }
-                            IconButton(
-                                onClick = { navigateTo(AppDestination.NOTIFICATIONS) },
-                                modifier = Modifier.testTag("topbar_notifications_button")
-                            ) {
-                                BadgedBox(
-                                    badge = {
-                                        if (unreadNotifCount > 0) {
-                                            Badge {
+                                }
+                                Box {
+                                    IconButton(
+                                        onClick = { profileMenuExpanded = true },
+                                        modifier = Modifier.testTag("topbar_profile_button")
+                                    ) {
+                                        UserAvatar(
+                                            avatarType = currentSettings?.avatarType.orEmpty(),
+                                            avatarValue = currentSettings?.avatarValue.orEmpty(),
+                                            fullName = currentSettings?.displayName?.ifBlank { userDisplayName } ?: userDisplayName,
+                                            email = userEmail,
+                                            size = 34.dp,
+                                            borderColor = Color.White.copy(alpha = 0.55f),
+                                            borderWidth = 1.5.dp
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = profileMenuExpanded,
+                                        onDismissRequest = { profileMenuExpanded = false }
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                                        ) {
+                                            UserAvatar(
+                                                avatarType = currentSettings?.avatarType.orEmpty(),
+                                                avatarValue = currentSettings?.avatarValue.orEmpty(),
+                                                fullName = currentSettings?.displayName?.ifBlank { userDisplayName } ?: userDisplayName,
+                                                email = userEmail,
+                                                size = 38.dp,
+                                                borderWidth = 1.5.dp
+                                            )
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Column {
                                                 Text(
-                                                    text = if (unreadNotifCount > 99) "99+" else unreadNotifCount.toString()
+                                                    text = currentSettings?.displayName?.ifBlank { userDisplayName } ?: userDisplayName.ifBlank { "Workspace User" },
+                                                    style = MaterialTheme.typography.titleSmall
+                                                )
+                                                Text(
+                                                    text = userEmail,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
                                         }
-                                    }
-                                ) {
-                                    Icon(
-                                        Icons.Outlined.NotificationsNone,
-                                        contentDescription = "Notifications"
-                                    )
-                                }
-                            }
-                            Box {
-                                IconButton(
-                                    onClick = { profileMenuExpanded = true },
-                                    modifier = Modifier.testTag("topbar_profile_button")
-                                ) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.primaryContainer,
-                                        modifier = Modifier.size(32.dp)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Text(
-                                                text = userDisplayName.firstOrNull()?.uppercase() ?: "E",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                                            )
-                                        }
-                                    }
-                                }
-                                DropdownMenu(
-                                    expanded = profileMenuExpanded,
-                                    onDismissRequest = { profileMenuExpanded = false }
-                                ) {
-                                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                                        Text(
-                                            text = userDisplayName.ifBlank { "Workspace User" },
-                                            style = MaterialTheme.typography.titleSmall
+                                        HorizontalDivider()
+                                        DropdownMenuItem(
+                                            text = { Text("Gmail Accounts") },
+                                            leadingIcon = { Icon(Icons.Outlined.MailOutline, contentDescription = null) },
+                                            onClick = {
+                                                profileMenuExpanded = false
+                                                navigateTo(AppDestination.GMAIL_ACCOUNTS)
+                                            }
                                         )
-                                        Text(
-                                            text = userEmail,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        DropdownMenuItem(
+                                            text = { Text("Workspace Settings") },
+                                            leadingIcon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
+                                            onClick = {
+                                                profileMenuExpanded = false
+                                                navigateTo(AppDestination.SETTINGS)
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Sign Out", color = MaterialTheme.colorScheme.error) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.AutoMirrored.Outlined.Logout,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error
+                                                )
+                                            },
+                                            onClick = {
+                                                profileMenuExpanded = false
+                                                performSignOut()
+                                            }
                                         )
                                     }
-                                    HorizontalDivider()
-                                    DropdownMenuItem(
-                                        text = { Text("Gmail Accounts") },
-                                        leadingIcon = { Icon(Icons.Outlined.MailOutline, contentDescription = null) },
-                                        onClick = {
-                                            profileMenuExpanded = false
-                                            navigateTo(AppDestination.GMAIL_ACCOUNTS)
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Workspace Settings") },
-                                        leadingIcon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
-                                        onClick = {
-                                            profileMenuExpanded = false
-                                            navigateTo(AppDestination.SETTINGS)
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Sign Out", color = MaterialTheme.colorScheme.error) },
-                                        leadingIcon = {
-                                            Icon(
-                                                Icons.AutoMirrored.Outlined.Logout,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.error
-                                            )
-                                        },
-                                        onClick = {
-                                            profileMenuExpanded = false
-                                            performSignOut()
-                                        }
-                                    )
                                 }
                             }
-                        }
-                    )
+                        )
+                    }
                 },
                 bottomBar = {
                     if (!isExpandedLayout) {
-                        NavigationBar(
-                            windowInsets = WindowInsets.navigationBars,
-                            containerColor = MaterialTheme.colorScheme.surface
-                        ) {
-                            AppDestination.entries.filter { it.showInMobileBottomBar }.forEach { dest ->
-                                val selected = currentDestination == dest
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { navigateTo(dest) },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                            contentDescription = dest.title
-                                        )
-                                    },
-                                    label = {
-                                        Text(
-                                            text = dest.title,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    },
-                                    modifier = Modifier.testTag("bottom_nav_${dest.name}")
-                                )
+                        Column {
+                            HorizontalDivider(
+                                thickness = 1.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant
+                            )
+                            NavigationBar(
+                                windowInsets = WindowInsets.navigationBars,
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                tonalElevation = 0.dp
+                            ) {
+                                AppDestination.entries.filter { it.showInMobileBottomBar }.forEach { dest ->
+                                    val selected = currentDestination == dest
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = { navigateTo(dest) },
+                                        icon = {
+                                            Icon(
+                                                imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                contentDescription = dest.title
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                text = dest.title,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("bottom_nav_${dest.name}")
+                                    )
+                                }
                             }
                         }
                     }
@@ -525,8 +666,8 @@ fun MainAppShell(
                             ) { destination ->
                                 when (destination) {
                                     AppDestination.DASHBOARD -> DashboardScreen(
-                                        contactsState = contactsState,
-                                        campaignsState = campaignsState,
+                                        contactsState = visibleContactsState,
+                                        campaignsState = visibleCampaignsState,
                                         gmailAccountsState = gmailAccountsState,
                                         historyClearState = historyClearState,
                                         recentScrapeDomainsCount = bulkScraperState.totalCount,
@@ -558,11 +699,17 @@ fun MainAppShell(
                                                 historyPrefs.clearActivityHistory(currentUid)
                                                 viewModel.showMessage("Recent activity cleared")
                                             }
+                                        },
+                                        onClearWorkspaceOverviewJobs = {
+                                            scope.launch {
+                                                historyPrefs.clearWorkspaceOverviewJobs(currentUid)
+                                                viewModel.showMessage("Workspace Overview jobs cleared")
+                                            }
                                         }
                                     )
 
                                     AppDestination.CAMPAIGNS -> CampaignsScreen(
-                                        campaignsState = campaignsState,
+                                        campaignsState = visibleCampaignsState,
                                         contactLists = contactLists,
                                         contacts = contacts,
                                         gmailAccounts = gmailAccounts,
@@ -584,7 +731,13 @@ fun MainAppShell(
                                         onDuplicate = { viewModel.duplicateCampaign(it) },
                                         onDelete = { viewModel.deleteCampaign(context, it) },
                                         externalCreateRequest = createCampaignRequested,
-                                        onConsumeExternalCreateRequest = { createCampaignRequested = false }
+                                        onConsumeExternalCreateRequest = { createCampaignRequested = false },
+                                        splitBatchMap = splitBatchMap,
+                                        onOpenSplitSend = {
+                                            splitSendPreloadedContacts = null
+                                            showSplitSendDialog = true
+                                        },
+                                        onRetryFailed = { viewModel.retryFailedCampaignContacts(context, it) }
                                     )
 
                                     AppDestination.GMAIL_ACCOUNTS -> GmailAccountsScreen(
@@ -608,12 +761,26 @@ fun MainAppShell(
 
                                     AppDestination.GMAIL_INBOX -> GmailInboxScreen(
                                         accountsState = gmailAccountsState,
+                                        campaigns = campaigns,
+                                        onLoadSentCampaignLogs = { viewModel.fetchAllSentCampaignLogs() },
                                         onOpenGmailAccounts = { navigateTo(AppDestination.GMAIL_ACCOUNTS) },
+                                        onReconnectGmail = { email -> viewModel.connectGmailAccount(context, email) },
                                         onRepliesStatsSynced = { unread, replies ->
                                             syncedInboxUnreadCount = unread
                                             syncedReplyThreadsCount = replies
                                         },
-                                        onNotify = { viewModel.showMessage(it) }
+                                        onNotify = { viewModel.showMessage(it) },
+                                        initialThreadToOpen = pendingInboxThread,
+                                        onConsumeInitialThread = { pendingInboxThread = null },
+                                        onThreadsLoaded = { loaded ->
+                                            val existingKeys = cachedInboxThreads.map { it.latestMessageId.ifBlank { it.threadId } }.toSet()
+                                            val merged = loaded + cachedInboxThreads.filter {
+                                                it.latestMessageId.ifBlank { it.threadId } !in existingKeys
+                                            }
+                                            cachedInboxThreads = merged.distinctBy { it.latestMessageId.ifBlank { it.threadId } }
+                                                .sortedByDescending { it.timestampMs }
+                                                .take(200)
+                                        }
                                     )
 
                                     AppDestination.AI_ASSISTANT -> AiAssistantScreen(
@@ -713,7 +880,7 @@ fun MainAppShell(
                                                             val s = currentSettings
                                                             val backup = org.json.JSONObject().apply {
                                                                 put("app", "EmailScoutier")
-                                                                put("version", "2.1")
+                                                                put("version", "2.2")
                                                                 put("themeMode", themeMode.name)
                                                                 put("dailyQuota", s?.dailySendQuota ?: 200L)
                                                                 put("intervalSec", s?.defaultSendIntervalSec ?: 15L)
@@ -757,7 +924,7 @@ fun MainAppShell(
                                     )
 
                                     AppDestination.CONTACTS -> ContactsScreen(
-                                        contactsState = contactsState,
+                                        contactsState = visibleContactsState,
                                         contactLists = contactLists,
                                         onSaveContact = { contact, isNew -> viewModel.saveContact(contact, isNew) },
                                         onDeleteContacts = { viewModel.deleteContacts(it) },
@@ -765,7 +932,9 @@ fun MainAppShell(
                                         onCreateList = { n, d -> viewModel.createContactList(n, d) },
                                         onDeleteList = { viewModel.deleteContactList(it) },
                                         onOpenImportCsv = { navigateTo(AppDestination.IMPORT_CSV) },
-                                        onOpenEmailScraper = { navigateTo(AppDestination.EMAIL_SCRAPER) }
+                                        onOpenEmailScraper = { navigateTo(AppDestination.EMAIL_SCRAPER) },
+                                        initialSearchQuery = pendingContactSearchQuery,
+                                        onConsumeInitialSearchQuery = { pendingContactSearchQuery = "" }
                                     )
 
                                     AppDestination.IMPORT_CSV -> CsvImportScreen(
@@ -798,11 +967,20 @@ fun MainAppShell(
                                         onImportSelected = { listId, listName, tags ->
                                             viewModel.importSelectedScrapedEmails(listId, listName, tags)
                                         },
+                                        onSplitSendScraped = {
+                                            val preloaded = buildContactsFromScrapedRows(bulkScraperState.rows, currentUid)
+                                            if (preloaded.isEmpty()) {
+                                                viewModel.showMessage("Select at least one scraped email before starting Split Send.")
+                                            } else {
+                                                splitSendPreloadedContacts = preloaded
+                                                showSplitSendDialog = true
+                                            }
+                                        },
                                         onNotify = { viewModel.showMessage(it) }
                                     )
 
                                     AppDestination.ANALYTICS -> AnalyticsScreen(
-                                        campaignsState = campaignsState,
+                                        campaignsState = visibleCampaignsState,
                                         gmailAccountsState = gmailAccountsState
                                     )
 
@@ -828,7 +1006,72 @@ fun MainAppShell(
                                         },
                                         onSaveSettings = { viewModel.updateSettings(it) },
                                         onSignOut = performSignOut,
-                                        onNotify = { viewModel.showMessage(it) }
+                                        onClearLocalData = {
+                                            viewModel.clearLocalWorkspaceData(context) {
+                                                selectedCampaignId = null
+                                                syncedInboxUnreadCount = null
+                                                syncedReplyThreadsCount = null
+                                                cachedInboxThreads = emptyList()
+                                                pendingInboxThread = null
+                                                pendingContactSearchQuery = ""
+                                            }
+                                        },
+                                        onNotify = { viewModel.showMessage(it) },
+                                        premiumEntitlementState = premiumEntitlementState,
+                                        isRedeemingCode = isRedeemingCode,
+                                        redeemFeedback = redeemFeedback,
+                                        onRedeemCode = { code -> viewModel.redeemCode(code) },
+                                        onClearRedeemFeedback = { viewModel.clearRedeemFeedback() },
+                                        onEditProfile = {
+                                            viewModel.clearProfileSaveError()
+                                            showProfileEditDialog = true
+                                        },
+                                        isEmailVerified = authEmailVerified || currentSettings?.emailVerified == true,
+                                        isPhoneVerified = run {
+                                            val savedE164 = com.example.auth.VerificationSupport.combineToE164(
+                                                "",
+                                                currentSettings?.phoneNumber.orEmpty()
+                                            ).ifBlank {
+                                                val (dial, local) = com.example.auth.VerificationSupport.splitE164(
+                                                    currentSettings?.phoneNumber,
+                                                    currentSettings?.country
+                                                )
+                                                com.example.auth.VerificationSupport.combineToE164(dial.dialCode, local)
+                                            }
+                                            val authE164 = com.example.auth.VerificationSupport.combineToE164("", authPhoneNumber)
+                                            val storedE164 = com.example.auth.VerificationSupport.combineToE164(
+                                                "",
+                                                currentSettings?.phoneVerifiedNumber.orEmpty()
+                                            )
+                                            val matchesAuth = authE164.isNotBlank() &&
+                                                com.example.auth.VerificationSupport.isValidE164(authE164) &&
+                                                (savedE164.isBlank() || authE164 == savedE164)
+                                            val matchesStored = currentSettings?.phoneVerified == true &&
+                                                storedE164.isNotBlank() &&
+                                                (savedE164.isBlank() || storedE164 == savedE164)
+                                            matchesAuth || matchesStored
+                                        },
+                                        onVerifyEmail = { showEmailVerifyDialog = true },
+                                        onVerifyPhone = { showPhoneVerifyDialog = true },
+                                        onOpenSupport = { navigateTo(AppDestination.CUSTOMER_SUPPORT) }
+                                    )
+
+                                    AppDestination.CUSTOMER_SUPPORT -> CustomerSupportScreen(
+                                        assistantConfigState = assistantConfigState,
+                                        supportMessagesState = supportMessagesState,
+                                        adminRequestsState = adminRequestsState,
+                                        isSubmittingSupport = isSubmittingSupport,
+                                        supportFeedback = supportSubmitFeedback,
+                                        isSubmittingAdminRequest = isSubmittingAdminRequest,
+                                        adminRequestFeedback = adminRequestSubmitFeedback,
+                                        onSubmitSupportMessage = { category, subject, message ->
+                                            viewModel.submitSupportMessage(category, subject, message)
+                                        },
+                                        onSubmitAdminRequest = { type, title, details ->
+                                            viewModel.submitAdminRequest(type, title, details)
+                                        },
+                                        onClearSupportFeedback = { viewModel.clearSupportFeedback() },
+                                        onClearAdminRequestFeedback = { viewModel.clearAdminRequestFeedback() }
                                     )
                                 }
                             }
@@ -855,22 +1098,24 @@ fun MainAppShell(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)
                             ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.img_app_icon_emblem),
-                                    contentDescription = "EmailScoutier",
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(RoundedCornerShape(9.dp)),
-                                    contentScale = ContentScale.Crop
+                                UserAvatar(
+                                    avatarType = currentSettings?.avatarType.orEmpty(),
+                                    avatarValue = currentSettings?.avatarValue.orEmpty(),
+                                    fullName = currentSettings?.displayName?.ifBlank { userDisplayName } ?: userDisplayName,
+                                    email = userEmail,
+                                    size = 42.dp,
+                                    borderWidth = 1.5.dp
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column {
                                     Text(
-                                        text = "EmailScoutier",
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                        text = currentSettings?.displayName?.ifBlank { userDisplayName } ?: "EmailScoutier",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = userEmail,
+                                        text = currentSettings?.businessRole?.takeIf { it.isNotBlank() } ?: userEmail,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -926,5 +1171,216 @@ fun MainAppShell(
                 content = scaffoldContent
             )
         }
+
+        if (showGlobalSearch) {
+            GlobalSearchDialog(
+                contacts = contacts,
+                campaigns = campaigns,
+                gmailAccounts = gmailAccounts,
+                inboxThreads = cachedInboxThreads,
+                onSelectTarget = { target ->
+                    showGlobalSearch = false
+                    when (target) {
+                        is GlobalSearchTarget.OpenContact -> {
+                            pendingContactSearchQuery = target.query
+                            navigateTo(AppDestination.CONTACTS)
+                        }
+                        is GlobalSearchTarget.OpenCampaign -> {
+                            selectedCampaignId = target.campaignId
+                            currentDestination = AppDestination.CAMPAIGNS
+                        }
+                        is GlobalSearchTarget.OpenGmailAccount -> {
+                            navigateTo(AppDestination.GMAIL_ACCOUNTS)
+                        }
+                        is GlobalSearchTarget.OpenInboxThread -> {
+                            pendingInboxThread = target.thread
+                            navigateTo(AppDestination.GMAIL_INBOX)
+                        }
+                        is GlobalSearchTarget.OpenSettings -> {
+                            navigateTo(AppDestination.SETTINGS)
+                        }
+                        is GlobalSearchTarget.OpenFeature -> {
+                            when (target.featureKey) {
+                                "SPLIT_SEND" -> {
+                                    splitSendPreloadedContacts = null
+                                    showSplitSendDialog = true
+                                }
+                                "DASHBOARD" -> navigateTo(AppDestination.DASHBOARD)
+                                "CAMPAIGNS" -> navigateTo(AppDestination.CAMPAIGNS)
+                                "CONTACTS" -> navigateTo(AppDestination.CONTACTS)
+                                "IMPORT_CSV" -> navigateTo(AppDestination.IMPORT_CSV)
+                                "EMAIL_SCRAPER" -> navigateTo(AppDestination.EMAIL_SCRAPER)
+                                "GMAIL_ACCOUNTS" -> navigateTo(AppDestination.GMAIL_ACCOUNTS)
+                                "GMAIL_INBOX" -> navigateTo(AppDestination.GMAIL_INBOX)
+                                "AI_ASSISTANT" -> navigateTo(AppDestination.AI_ASSISTANT)
+                                "ANALYTICS" -> navigateTo(AppDestination.ANALYTICS)
+                                "NOTIFICATIONS" -> navigateTo(AppDestination.NOTIFICATIONS)
+                                "CUSTOMER_SUPPORT" -> navigateTo(AppDestination.CUSTOMER_SUPPORT)
+                                "SETTINGS" -> navigateTo(AppDestination.SETTINGS)
+                                else -> navigateTo(AppDestination.DASHBOARD)
+                            }
+                        }
+                        is GlobalSearchTarget.OpenHelpTopic -> Unit
+                    }
+                },
+                onDismiss = { showGlobalSearch = false }
+            )
+        }
+
+        if (showSplitSendDialog) {
+            SplitSendDialog(
+                contactLists = contactLists,
+                contacts = contacts,
+                gmailAccounts = gmailAccounts,
+                scrapeRows = bulkScraperState.rows,
+                preloadedScrapedContacts = splitSendPreloadedContacts,
+                workspaceDailyQuota = currentSettings?.dailySendQuota ?: 5000L,
+                defaultIntervalSec = defaultInterval,
+                unsubscribeFooterEnabled = unsubscribeFooterEnabled,
+                unsubscribeFooterText = unsubscribeFooterText,
+                onDismiss = {
+                    showSplitSendDialog = false
+                    splitSendPreloadedContacts = null
+                },
+                onConfirmLaunch = { request ->
+                    showSplitSendDialog = false
+                    splitSendPreloadedContacts = null
+                    viewModel.launchSplitCampaigns(context, request) {
+                        navigateTo(AppDestination.CAMPAIGNS)
+                    }
+                }
+            )
+        }
+
+        if (showProfileEditDialog) {
+            ProfileEditDialog(
+                initialForm = ProfileValidator.formFromSettings(currentSettings, userDisplayName),
+                userEmail = userEmail,
+                isSaving = isSavingProfile,
+                errorMessage = profileSaveError,
+                onSaveProfile = { form ->
+                    viewModel.saveUserProfile(form) {
+                        showProfileEditDialog = false
+                    }
+                },
+                onDismiss = {
+                    viewModel.clearProfileSaveError()
+                    showProfileEditDialog = false
+                }
+            )
+        }
+
+        if (showEmailVerifyDialog) {
+            com.example.ui.screens.EmailVerificationDialog(
+                userEmail = userEmail,
+                onEmailVerified = {
+                    showEmailVerifyDialog = false
+                    onEmailVerifiedInSettings()
+                },
+                onDismiss = { showEmailVerifyDialog = false }
+            )
+        }
+
+        if (showPhoneVerifyDialog) {
+            com.example.ui.screens.PhoneVerificationDialog(
+                initialPhone = currentSettings?.phoneNumber.orEmpty(),
+                initialCountryName = currentSettings?.country.orEmpty(),
+                onPhoneVerified = { verifiedE164 ->
+                    showPhoneVerifyDialog = false
+                    onPhoneVerifiedInSettings(verifiedE164)
+                },
+                onPhoneNumberChanged = { newE164 ->
+                    if (newE164.isNotBlank() && newE164 != currentSettings?.phoneNumber) {
+                        viewModel.updatePhoneNumberForVerification(newE164)
+                    }
+                },
+                onDismiss = { showPhoneVerifyDialog = false }
+            )
+        }
     }
+}
+
+private fun buildContactsFromScrapedRows(
+    rows: List<DomainScrapeRow>,
+    userId: String
+): List<Contact> {
+    val seen = mutableSetOf<String>()
+    val result = mutableListOf<Contact>()
+    for (row in rows) {
+        val chosen = row.selectedEmails.ifEmpty { emptySet() }
+        if (chosen.isEmpty()) continue
+        val cleanDomain = row.domain.ifBlank { row.input }
+            .trim()
+            .lowercase(Locale.ROOT)
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .removePrefix("www.")
+            .substringBefore('/')
+        val primaryIssue = row.detectedIssues.firstOrNull().orEmpty().trim()
+        val secondaryIssue = row.detectedIssues.getOrNull(1).orEmpty().trim()
+        val inferredBlocker = when {
+            primaryIssue.contains("meta", ignoreCase = true) ||
+                primaryIssue.contains("title", ignoreCase = true) ||
+                primaryIssue.contains("H1", ignoreCase = true) ->
+                "lower organic search clicks and missed high-intent shoppers"
+            primaryIssue.contains("policy", ignoreCase = true) ||
+                primaryIssue.contains("FAQ", ignoreCase = true) ->
+                "hesitation at checkout when buyers look for shipping or return clarity"
+            row.status == DomainScrapeStatus.ERROR ->
+                "visitors running into errors before reaching your team or checking out"
+            else ->
+                "friction on key store pages that reduces conversions"
+        }
+        val inferredOpportunity = when {
+            primaryIssue.contains("meta", ignoreCase = true) ||
+                primaryIssue.contains("title", ignoreCase = true) ||
+                primaryIssue.contains("H1", ignoreCase = true) ->
+                "sharpening homepage SEO headings and snippet to attract more qualified traffic"
+            primaryIssue.contains("policy", ignoreCase = true) ||
+                primaryIssue.contains("FAQ", ignoreCase = true) ->
+                "making trust, return policy, and FAQ answers easier to find before checkout"
+            row.status == DomainScrapeStatus.ERROR ->
+                "fixing the error so more visitors convert smoothly into customers"
+            else ->
+                "fixing these specific gaps to turn more visits into confirmed orders"
+        }
+        val tags = buildList {
+            add("scraped")
+            if (primaryIssue.isNotBlank()) add("issue:${primaryIssue.take(80)}")
+            if (secondaryIssue.isNotBlank()) {
+                add("error:${secondaryIssue.take(80)}")
+            } else if (primaryIssue.isNotBlank()) {
+                add("error:${primaryIssue.take(80)}")
+            } else if (!row.errorMessage.isNullOrBlank()) {
+                add("error:${row.errorMessage.take(80)}")
+            }
+            add("blocker:${inferredBlocker.take(80)}")
+            add("opportunity:${inferredOpportunity.take(80)}")
+        }.take(10)
+
+        for (rawEmail in chosen) {
+            val email = rawEmail.trim().lowercase(Locale.ROOT)
+            if (email.isBlank() || !seen.add(email)) continue
+            val storeLabel = cleanDomain.substringBefore('.')
+                .replace('-', ' ')
+                .replace('_', ' ')
+                .replaceFirstChar { it.uppercase() }
+                .ifBlank { cleanDomain }
+            result.add(
+                Contact(
+                    id = "",
+                    userId = userId,
+                    email = email,
+                    firstName = "",
+                    lastName = "",
+                    company = cleanDomain.ifBlank { storeLabel },
+                    role = "",
+                    tags = tags,
+                    status = ContactStatus.ACTIVE.name,
+                    source = ContactSource.CSV_IMPORT.name
+                )
+            )
+        }
+    }
+    return result
 }

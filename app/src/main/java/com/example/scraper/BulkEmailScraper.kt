@@ -1,6 +1,9 @@
 package com.example.scraper
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -34,6 +37,7 @@ data class DomainScrapeRow(
     val emails: List<String> = emptyList(),
     val emailSources: Map<String, String> = emptyMap(),
     val pagesChecked: List<String> = emptyList(),
+    val detectedIssues: List<String> = emptyList(),
     val errorMessage: String? = null,
     val durationMs: Long = 0L,
     val selectedEmails: Set<String> = emptySet()
@@ -106,7 +110,8 @@ object BulkEmailScraper {
     private const val PER_DOMAIN_TIMEOUT_MS = 30_000L
     private const val MAX_RESPONSE_BYTES = 1_048_576 // 1 MB safety cap per page
     private const val MAX_REDIRECTS = 3
-    private const val USER_AGENT = "EmailScoutierContactFinder/2.1"
+    private const val SUBPAGE_PARALLELISM = 3
+    private const val USER_AGENT = "EmailScoutierContactFinder/2.2"
 
     private val ROLE_LOCAL_PREFIXES = setOf(
         "info", "support", "help", "sales", "contact", "hello", "hi", "admin",
@@ -680,11 +685,12 @@ object BulkEmailScraper {
         val pagesChecked = mutableListOf<String>()
         var lastError: String? = null
         var anyPageSucceeded = false
+        var homeHtml = ""
         var sitemapDiscoveryDone = !checkContactPages
         var commonPathsEnqueued = !checkContactPages
         var blockReason: String? = null
 
-        // Crawl loop with strict per-domain page cap and timeout
+        // Crawl loop with strict per-domain page cap, parallel subpage batches, and timeout
         while (pagesChecked.size < MAX_PAGES_PER_DOMAIN && System.currentTimeMillis() < deadlineMs) {
             // Once homepage is attempted, expand with sitemap.xml and common store paths
             if (pagesChecked.size >= 1 && !commonPathsEnqueued) {
@@ -730,42 +736,63 @@ object BulkEmailScraper {
             }
 
             if (queue.isEmpty()) break
-            val pageUrl = queue.removeFirst()
+            val remainingSlots = (MAX_PAGES_PER_DOMAIN - pagesChecked.size).coerceAtLeast(1)
+            val batchSize = if (pagesChecked.isEmpty()) 1 else minOf(SUBPAGE_PARALLELISM, remainingSlots, queue.size)
+            val batchUrls = buildList {
+                repeat(batchSize) {
+                    if (queue.isNotEmpty()) add(queue.removeFirst())
+                }
+            }
 
-            when (val res = fetcher.fetchText(pageUrl)) {
-                is FetchOutcome.Ok -> {
-                    anyPageSucceeded = true
-                    val recordedUrl = res.finalUrl.ifBlank { pageUrl }
-                    pagesChecked.add(recordedUrl)
-                    val pageEmails = extractEmails(res.body, preferredDomain = target.host)
-                    pageEmails.forEach { email ->
-                        emailSources.putIfAbsent(email, recordedUrl)
+            val outcomes = coroutineScope {
+                batchUrls.map { url ->
+                    async { url to fetcher.fetchText(url) }
+                }.awaitAll()
+            }
+
+            var stopDueToBlock = false
+            for ((pageUrl, res) in outcomes) {
+                when (res) {
+                    is FetchOutcome.Ok -> {
+                        anyPageSucceeded = true
+                        val recordedUrl = res.finalUrl.ifBlank { pageUrl }
+                        if (pagesChecked.isEmpty()) {
+                            homeHtml = res.body
+                        }
+                        if (pagesChecked.size < MAX_PAGES_PER_DOMAIN) {
+                            pagesChecked.add(recordedUrl)
+                        }
+                        val pageEmails = extractEmails(res.body, preferredDomain = target.host)
+                        pageEmails.forEach { email ->
+                            emailSources.putIfAbsent(email, recordedUrl)
+                        }
+                        // Discover relevant internal links from header, nav, footer, and page body
+                        if (checkContactPages && pagesChecked.size < MAX_PAGES_PER_DOMAIN) {
+                            extractRelevantLinks(res.body, recordedUrl, target.host).forEach { link ->
+                                enqueueIfAllowed(link)
+                            }
+                        }
                     }
-                    // Discover relevant internal links from header, nav, footer, and page body
-                    if (checkContactPages && pagesChecked.size < MAX_PAGES_PER_DOMAIN) {
-                        extractRelevantLinks(res.body, recordedUrl, target.host).forEach { link ->
-                            enqueueIfAllowed(link)
+                    is FetchOutcome.Blocked -> {
+                        lastError = res.reason
+                        if (pageUrl == target.url) {
+                            blockReason = res.reason
+                            stopDueToBlock = true
+                        }
+                    }
+                    is FetchOutcome.HttpError -> {
+                        if (pageUrl == target.url) {
+                            lastError = "HTTP ${res.code}: ${res.message}"
+                        }
+                    }
+                    is FetchOutcome.NetworkError -> {
+                        if (pageUrl == target.url) {
+                            lastError = res.message
                         }
                     }
                 }
-                is FetchOutcome.Blocked -> {
-                    lastError = res.reason
-                    if (pageUrl == target.url) {
-                        blockReason = res.reason
-                        break
-                    }
-                }
-                is FetchOutcome.HttpError -> {
-                    if (pageUrl == target.url) {
-                        lastError = "HTTP ${res.code}: ${res.message}"
-                    }
-                }
-                is FetchOutcome.NetworkError -> {
-                    if (pageUrl == target.url) {
-                        lastError = res.message
-                    }
-                }
             }
+            if (stopDueToBlock) break
         }
 
         if (queuedOrVisited.isEmpty() && blockReason == null && !anyPageSucceeded) {
@@ -773,6 +800,7 @@ object BulkEmailScraper {
                 normalizedUrl = target.url,
                 domain = target.host,
                 status = DomainScrapeStatus.BLOCKED_ROBOTS,
+                detectedIssues = listOf("robots.txt blocks crawling of public store pages"),
                 errorMessage = "Disallowed by robots.txt",
                 durationMs = System.currentTimeMillis() - startMs
             )
@@ -795,6 +823,14 @@ object BulkEmailScraper {
             else -> DomainScrapeStatus.ERROR
         }
 
+        val issues = detectStoreIssues(
+            homeHtml = homeHtml,
+            status = status,
+            emailsFound = orderedEmails.size,
+            pagesChecked = pagesChecked,
+            errorMessage = lastError
+        )
+
         return row.copy(
             normalizedUrl = target.url,
             domain = target.host,
@@ -802,10 +838,56 @@ object BulkEmailScraper {
             emails = orderedEmails,
             emailSources = orderedSources,
             pagesChecked = pagesChecked,
+            detectedIssues = issues,
             errorMessage = if (status == DomainScrapeStatus.ERROR) (lastError ?: "Unable to fetch page") else null,
             durationMs = System.currentTimeMillis() - startMs,
             selectedEmails = orderedEmails.toSet()
         )
+    }
+
+    fun detectStoreIssues(
+        homeHtml: String,
+        status: DomainScrapeStatus,
+        emailsFound: Int,
+        pagesChecked: List<String>,
+        errorMessage: String? = null
+    ): List<String> {
+        val issues = mutableListOf<String>()
+        if (status == DomainScrapeStatus.BLOCKED_ROBOTS) {
+            issues.add("robots.txt blocks crawling of key store pages")
+            return issues
+        }
+        if (status == DomainScrapeStatus.ERROR) {
+            issues.add(errorMessage?.take(90)?.ifBlank { "Homepage failed to load properly" } ?: "Homepage failed to load properly")
+            return issues
+        }
+        if (emailsFound == 0) {
+            issues.add("No direct public contact email visible on checked store pages")
+        }
+        val lower = homeHtml.lowercase(Locale.ROOT)
+        if (lower.isNotBlank()) {
+            val titleMatch = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).find(homeHtml)
+            val titleText = titleMatch?.groupValues?.getOrNull(1)?.replace(HTML_TAG_REGEX, "")?.trim().orEmpty()
+            if (titleText.length < 10) {
+                issues.add("Homepage title tag is missing or too short for SEO")
+            }
+            if (!Regex("""<meta[^>]+name\s*=\s*["']description["']""", RegexOption.IGNORE_CASE).containsMatchIn(homeHtml)) {
+                issues.add("Missing meta description on homepage")
+            }
+            if (!lower.contains("<h1")) {
+                issues.add("No primary H1 heading detected on homepage")
+            }
+            val checkedLower = pagesChecked.joinToString(" ").lowercase(Locale.ROOT)
+            val hasPolicy = checkedLower.contains("policy") || checkedLower.contains("refund") || checkedLower.contains("return") || lower.contains("refund") || lower.contains("return policy")
+            if (!hasPolicy) {
+                issues.add("Return/refund policy link not prominent on homepage")
+            }
+            val hasFaq = checkedLower.contains("faq") || lower.contains("faq") || lower.contains("frequently asked")
+            if (!hasFaq) {
+                issues.add("No clear FAQ/help section linked from homepage")
+            }
+        }
+        return issues.distinct().take(5)
     }
 
     fun buildCsvExport(rows: List<DomainScrapeRow>): String {

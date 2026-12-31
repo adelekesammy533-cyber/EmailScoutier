@@ -359,3 +359,225 @@ test("Multi-Gmail accounts & notifications: independent connections, default fla
   await assertSucceeds(notifRef.update({ read: true }));
   await assertFails(notifRef.update({ title: "Tampered" }));
 });
+
+test("v2.2 Gmail modify scope, RedeemCodes atomic redemption, SupportMessages, AdminRequests, and Assistant config", async () => {
+  const adminUid = "admin_001";
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const adminClaimDb = testEnv.authenticatedContext(adminUid, { admin: true }).firestore();
+  const ts = validNow();
+  const codeHash = "a".repeat(64);
+  const expiredHash = "b".repeat(64);
+
+  // 1. gmail_accounts allows hasModifyScope on create & update
+  const gmailRef = aliceDb.collection("users").doc(ALICE_UID).collection("gmail_accounts").doc("alice_gmail");
+  await assertSucceeds(
+    gmailRef.set({
+      userId: ALICE_UID,
+      email: "alice@gmail.com",
+      displayName: "Alice",
+      status: "CONNECTED",
+      defaultAccount: true,
+      hasModifyScope: false,
+      dailySentCount: 0,
+      dailyLimit: 200,
+      totalSentCount: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    gmailRef.update({
+      hasModifyScope: true,
+      updatedAt: validNow(),
+    })
+  );
+
+  // 2. Client cannot create/list/delete redeemCodes or write admins
+  await assertFails(aliceDb.collection("admins").doc(ALICE_UID).set({ role: "admin" }));
+  await assertFails(aliceDb.collection("redeemCodes").get());
+  await assertFails(
+    aliceDb.collection("redeemCodes").doc(codeHash).set({
+      active: true,
+      tier: "PRO",
+      maxUses: 5,
+      usedCount: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Admin can create hashed redeem codes
+  await assertSucceeds(
+    adminClaimDb.collection("redeemCodes").doc(codeHash).set({
+      active: true,
+      tier: "PRO",
+      maxUses: 2,
+      usedCount: 0,
+      expiresAtEpochMs: Date.now() + 86400000,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    adminClaimDb.collection("redeemCodes").doc(expiredHash).set({
+      active: true,
+      tier: "PRO",
+      maxUses: 5,
+      usedCount: 0,
+      expiresAtEpochMs: Date.now() - 10000,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Alice atomically redeems codeHash (batch increments usedCount + writes redemption + writes entitlement)
+  const validBatch = aliceDb.batch();
+  validBatch.update(aliceDb.collection("redeemCodes").doc(codeHash), {
+    usedCount: 1,
+    updatedAt: validNow(),
+  });
+  validBatch.set(aliceDb.collection("redeemCodes").doc(codeHash).collection("redemptions").doc(ALICE_UID), {
+    userId: ALICE_UID,
+    redeemedAt: validNow(),
+  });
+  validBatch.set(aliceDb.collection("users").doc(ALICE_UID).collection("entitlements").doc("premium"), {
+    userId: ALICE_UID,
+    tier: "PRO",
+    active: true,
+    redeemedCodeHash: codeHash,
+    expiresAtEpochMs: 0,
+    redeemedAt: validNow(),
+    updatedAt: validNow(),
+  });
+  await assertSucceeds(validBatch.commit());
+
+  // Alice cannot redeem the same code twice
+  const doubleBatch = aliceDb.batch();
+  doubleBatch.update(aliceDb.collection("redeemCodes").doc(codeHash), {
+    usedCount: 2,
+    updatedAt: validNow(),
+  });
+  doubleBatch.set(aliceDb.collection("redeemCodes").doc(codeHash).collection("redemptions").doc(ALICE_UID), {
+    userId: ALICE_UID,
+    redeemedAt: validNow(),
+  });
+  await assertFails(doubleBatch.commit());
+
+  // Bob cannot redeem an expired code
+  const expiredBatch = bobDb.batch();
+  expiredBatch.update(bobDb.collection("redeemCodes").doc(expiredHash), {
+    usedCount: 1,
+    updatedAt: validNow(),
+  });
+  expiredBatch.set(bobDb.collection("redeemCodes").doc(expiredHash).collection("redemptions").doc(BOB_UID), {
+    userId: BOB_UID,
+    redeemedAt: validNow(),
+  });
+  expiredBatch.set(bobDb.collection("users").doc(BOB_UID).collection("entitlements").doc("premium"), {
+    userId: BOB_UID,
+    tier: "PRO",
+    active: true,
+    redeemedCodeHash: expiredHash,
+    expiresAtEpochMs: 0,
+    redeemedAt: validNow(),
+    updatedAt: validNow(),
+  });
+  await assertFails(expiredBatch.commit());
+
+  // 3. appSettings/assistant: admin writes, signed-in user reads only
+  await assertFails(
+    aliceDb.collection("appSettings").doc("assistant").set({
+      assistantName: "Fake Bot",
+      greeting: "Hi",
+      supportEmail: "fake@example.com",
+      supportHours: "24/7",
+      enabled: true,
+      faqs: [],
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    adminClaimDb.collection("appSettings").doc("assistant").set({
+      assistantName: "EmailScoutier Support",
+      greeting: "Welcome!",
+      supportEmail: "support@emailscoutier.app",
+      supportHours: "Mon-Fri 9-5 UTC",
+      enabled: true,
+      faqs: [{ question: "Q1", answer: "A1" }],
+      updatedAt: validNow(),
+    })
+  );
+  await assertSucceeds(aliceDb.collection("appSettings").doc("assistant").get());
+
+  // 4. supportMessages: user creates OPEN message, cannot spoof reply or read Bob's, admin replies
+  const msgRef = aliceDb.collection("supportMessages").doc("msg_1");
+  await assertSucceeds(
+    msgRef.set({
+      userId: ALICE_UID,
+      userName: "Alice",
+      userEmail: "alice@example.com",
+      category: "GMAIL_SYNC",
+      subject: "Archive action disabled",
+      message: "How do I grant the modify permission for archive?",
+      status: "OPEN",
+      adminReply: "",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(bobDb.collection("supportMessages").doc("msg_1").get());
+  await assertFails(
+    aliceDb.collection("supportMessages").doc("msg_bad").set({
+      userId: ALICE_UID,
+      userName: "Alice",
+      userEmail: "alice@example.com",
+      category: "GENERAL",
+      subject: "Spoof",
+      message: "Trying to pre-mark as resolved.",
+      status: "RESOLVED",
+      adminReply: "Fake reply",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    adminClaimDb.collection("supportMessages").doc("msg_1").update({
+      status: "REPLIED",
+      adminReply: "Open Gmail Accounts and tap Reconnect & Grant Modify Scope.",
+      repliedAt: validNow(),
+      updatedAt: validNow(),
+    })
+  );
+
+  // 5. adminRequests: user creates PENDING request, cannot self-approve, admin approves
+  const reqRef = aliceDb.collection("adminRequests").doc("req_1");
+  await assertSucceeds(
+    reqRef.set({
+      userId: ALICE_UID,
+      userName: "Alice",
+      userEmail: "alice@example.com",
+      requestType: "PREMIUM_HELP",
+      title: "Need team redeem code",
+      details: "Requesting a multi-seat redeem code for 3 outreach senders.",
+      status: "PENDING",
+      adminNote: "",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("adminRequests").doc("req_1").update({
+      status: "APPROVED",
+      updatedAt: validNow(),
+    })
+  );
+  await assertSucceeds(
+    adminClaimDb.collection("adminRequests").doc("req_1").update({
+      status: "APPROVED",
+      adminNote: "Approved — check your email for the code.",
+      updatedAt: validNow(),
+    })
+  );
+});
+

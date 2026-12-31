@@ -80,6 +80,13 @@ class MultiGmailIntegrationTest {
             ): Response<com.example.data.remote.GmailThreadDetailResponse> =
                 Response.success(com.example.data.remote.GmailThreadDetailResponse(id = threadId))
 
+            override suspend fun getMessage(
+                bearerToken: String,
+                messageId: String,
+                format: String
+            ): Response<com.example.data.remote.GmailMessageDetail> =
+                Response.success(com.example.data.remote.GmailMessageDetail(id = messageId))
+
             override suspend fun modifyMessage(
                 bearerToken: String,
                 messageId: String,
@@ -171,6 +178,13 @@ class MultiGmailIntegrationTest {
                 format: String
             ): Response<com.example.data.remote.GmailThreadDetailResponse> =
                 Response.success(com.example.data.remote.GmailThreadDetailResponse(id = threadId))
+
+            override suspend fun getMessage(
+                bearerToken: String,
+                messageId: String,
+                format: String
+            ): Response<com.example.data.remote.GmailMessageDetail> =
+                Response.success(com.example.data.remote.GmailMessageDetail(id = messageId))
 
             override suspend fun modifyMessage(
                 bearerToken: String,
@@ -285,7 +299,8 @@ class MultiGmailIntegrationTest {
                 "email",
                 "profile",
                 "https://www.googleapis.com/auth/gmail.send",
-                "https://www.googleapis.com/auth/gmail.readonly"
+                "https://www.googleapis.com/auth/gmail.readonly",
+                "https://www.googleapis.com/auth/gmail.modify"
             ),
             GmailOAuthManager.requestedScopeStrings()
         )

@@ -73,6 +73,13 @@ data class OperatorChoice(
     val commandText: String
 )
 
+data class AgentSessionMemory(
+    val lastDomain: String? = null,
+    val lastTopic: String? = null,
+    val lastDraftText: String? = null,
+    val turnCount: Int = 0
+)
+
 data class OperatorTurnResult(
     val title: String,
     val message: String,
@@ -85,6 +92,7 @@ data class OperatorTurnResult(
     val suggestedCta: String? = null,
     val nextScoutDraft: ScoutCampaignPlan? = null,
     val nextScoutStage: ScoutDraftStage? = null,
+    val nextMemory: AgentSessionMemory? = null,
     val auditAction: String? = null
 )
 
@@ -108,10 +116,18 @@ object AgentOperatorEngine {
         defaultListName: String = "All Active Contacts",
         syncedUnreadCount: Int? = null,
         syncedRepliesCount: Int? = null,
+        scrapeRows: List<com.example.scraper.DomainScrapeRow> = emptyList(),
+        contacts: List<com.example.data.model.Contact> = emptyList(),
+        memory: AgentSessionMemory = AgentSessionMemory(),
         nowMs: Long = System.currentTimeMillis()
     ): OperatorTurnResult {
         val trimmed = rawInput.trim()
         val lower = trimmed.lowercase(Locale.ROOT)
+        val mentionedDomain = DOMAIN_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.lowercase(Locale.ROOT)
+        val updatedMemory = memory.copy(
+            lastDomain = mentionedDomain ?: memory.lastDomain,
+            turnCount = memory.turnCount + 1
+        )
 
         // 1. Continue active Scout / campaign setup flow if user is answering the bot's question
         if (activeScoutDraft != null && activeScoutStage == ScoutDraftStage.AWAITING_ACCOUNTS_AND_QUOTA) {
@@ -377,11 +393,70 @@ object AgentOperatorEngine {
             )
         }
 
-        // 12. Fallback to clarifying question with options if vague
-        if (lower.length < 4 || lower == "help" || lower == "menu" || lower == "what can you do") {
+        // 12. Conversational responses, memory follow-ups, and writing assistance for ANY user text
+        val effectivePrompt = if (mentionedDomain == null && !memory.lastDomain.isNullOrBlank() &&
+            (lower.contains("that store") || lower.contains("this store") || lower.contains("it") || lower.contains("them") || lower.contains("same domain"))
+        ) {
+            "$trimmed (${memory.lastDomain})"
+        } else {
+            trimmed
+        }
+
+        if (lower.startsWith("hi") || lower.startsWith("hello") || lower.startsWith("hey") || lower.contains("good morning") || lower.contains("good afternoon") || lower.contains("good evening")) {
+            val storeHint = if (scrapeRows.isNotEmpty()) {
+                " I see ${scrapeRows.size} scanned store(s) ready — want me to compare their issues or draft tailored emails?"
+            } else {
+                " What would you like to work on — scouting leads, analyzing a store, drafting outreach, or checking replies?"
+            }
             return OperatorTurnResult(
-                title = "How can I operate the app for you?",
-                message = "Choose an action below, or type a command like \"scout 1000\", \"scrape store.com\", \"check replies\", or \"clear activity\":",
+                title = "Hey there!",
+                message = "Glad to help!$storeHint",
+                quickChoices = listOf(
+                    OperatorChoice("Scout 1000", "scout 1000"),
+                    OperatorChoice("Check replies", "check replies"),
+                    OperatorChoice("Open Scraper", "open scraper")
+                ),
+                nextMemory = updatedMemory.copy(lastTopic = "greeting")
+            )
+        }
+
+        if (lower.contains("thank") || lower == "ok" || lower == "okay" || lower == "cool" || lower == "nice" || lower == "got it") {
+            return OperatorTurnResult(
+                title = "Anytime!",
+                message = "Let me know whenever you want to tweak a message, inspect a store, or queue your next campaign.",
+                nextMemory = updatedMemory
+            )
+        }
+
+        if ((lower.contains("shorter") || lower.contains("brief") || lower.contains("concise")) && !memory.lastDraftText.isNullOrBlank()) {
+            val domainLabel = updatedMemory.lastDomain ?: "your store"
+            val shortDraft = "Hi there,\n\nI spotted a quick conversion fix on $domainLabel that could lift orders without a redesign.\n\nOpen to a 2-minute breakdown?\n\n${StorePersonalizer.DEFAULT_CTA_TEXT}"
+            return OperatorTurnResult(
+                title = "Shorter Version",
+                message = shortDraft,
+                suggestedCta = StorePersonalizer.DEFAULT_CTA_TEXT,
+                nextMemory = updatedMemory.copy(lastDraftText = shortDraft, lastTopic = "short_draft"),
+                auditAction = "Shortened draft"
+            )
+        }
+
+        if (lower.contains("compare") && scrapeRows.size >= 2) {
+            val lines = scrapeRows.take(5).joinToString("\n\n") { row ->
+                val contact = com.example.data.model.Contact(email = row.emails.firstOrNull() ?: "info@${row.domain}", company = row.domain)
+                val fields = StorePersonalizer.buildFields(contact, scrapeRows)
+                "• ${fields.storeName} (${row.domain}): ${fields.storeIssue}. Opportunity: ${fields.opportunity}."
+            }
+            return OperatorTurnResult(
+                title = "Unique Store Breakdown",
+                message = "Each scanned store has its own outreach angle:\n\n$lines",
+                nextMemory = updatedMemory.copy(lastTopic = "store_compare")
+            )
+        }
+
+        if (lower == "help" || lower == "menu" || lower == "what can you do") {
+            return OperatorTurnResult(
+                title = "How I can help",
+                message = "Talk to me normally about strategy, copywriting, or store issues — or run app commands like \"scout 1000\", \"scrape store.com\", \"check replies\", \"clear activity\", \"export contacts\", or \"update app\".",
                 quickChoices = listOf(
                     OperatorChoice("Scout 1000", "scout 1000"),
                     OperatorChoice("Check replies", "check replies"),
@@ -389,36 +464,56 @@ object AgentOperatorEngine {
                     OperatorChoice("Import contacts", "import contacts"),
                     OperatorChoice("Export contacts", "export contacts"),
                     OperatorChoice("Clear activity", "clear activity")
-                )
+                ),
+                nextMemory = updatedMemory.copy(lastTopic = "help")
             )
         }
 
-        // If it looks like a writing/analysis prompt, delegate to OutreachAssistantEngine
         val assistantReply = OutreachAssistantEngine.respond(
-            userPrompt = trimmed,
+            userPrompt = effectivePrompt,
+            scrapeRows = scrapeRows,
+            contacts = contacts,
             hasUnsubscribeFooter = true
         )
         val isGenericFallback = assistantReply.title == "Local Outreach Assistant"
-        if (isGenericFallback) {
+        if (!isGenericFallback) {
             return OperatorTurnResult(
-                title = "Not sure what to run",
-                message = "I didn't match \"$trimmed\" to an app command yet. Did you mean one of these?",
-                quickChoices = listOf(
-                    OperatorChoice("Scout 1000", "scout 1000"),
-                    OperatorChoice("Open Scraper", "open scraper"),
-                    OperatorChoice("Check Replies", "check replies"),
-                    OperatorChoice("Write cold email", "Write a cold email for mystore.com"),
-                    OperatorChoice("Export contacts", "export contacts"),
-                    OperatorChoice("Update app", "update app")
-                )
+                title = assistantReply.title,
+                message = assistantReply.body,
+                suggestedCta = assistantReply.suggestedCta,
+                nextMemory = updatedMemory.copy(
+                    lastDraftText = assistantReply.body,
+                    lastTopic = assistantReply.title
+                ),
+                auditAction = "Generated: ${assistantReply.title}"
             )
         }
 
+        // True conversational response for any other text using session context
+        val contextLine = if (!updatedMemory.lastDomain.isNullOrBlank()) {
+            "I'm keeping **${updatedMemory.lastDomain}** in context from our chat."
+        } else {
+            "I'm listening — tell me a store domain, paste an email draft, or ask me to open any screen."
+        }
+        val conversationalReply = when {
+            lower.contains("spam") || lower.contains("deliverability") || lower.contains("inbox rate") ->
+                "To keep strong Gmail deliverability: send under your daily warm limit per account, personalize each store's exact issue rather than repeating templates, avoid spam-trigger words/multiple links, and keep the unsubscribe footer turned on."
+            lower.contains("who are you") || lower.contains("what are you") ->
+                "I'm your EmailScoutier operator assistant running locally on-device. I chat through outreach ideas, remember our session context, personalize per store from real crawl signals, and operate app actions safely with your confirmation."
+            lower.contains("subject") ->
+                "Short 3–6 word subject lines that reference the store name usually outperform hype. For example: \"Quick note for ${updatedMemory.lastDomain ?: "your store"}\" or \"Small fix on ${updatedMemory.lastDomain ?: "your homepage"}\"."
+            else ->
+                "Got it — \"$trimmed\". $contextLine If you'd like, I can turn that into a cold email, analyze a specific store's issues, make your last draft shorter, or run an app action for you."
+        }
         return OperatorTurnResult(
-            title = assistantReply.title,
-            message = assistantReply.body,
-            suggestedCta = assistantReply.suggestedCta,
-            auditAction = "Generated: ${assistantReply.title}"
+            title = "Assistant",
+            message = conversationalReply,
+            quickChoices = listOf(
+                OperatorChoice("Write cold email", "Write a cold email for ${updatedMemory.lastDomain ?: "mystore.com"}"),
+                OperatorChoice("Scout 1000", "scout 1000"),
+                OperatorChoice("Check Replies", "check replies")
+            ),
+            nextMemory = updatedMemory.copy(lastTopic = "conversation")
         )
     }
 

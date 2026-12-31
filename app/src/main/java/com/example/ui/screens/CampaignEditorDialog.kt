@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Close
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
@@ -52,9 +54,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import com.example.ai.GeminiAiService
+import com.example.ai.PersonalizedStoreEmailOutcome
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -167,6 +174,10 @@ fun CampaignEditorDialog(
 
     val recipientCount = activeRecipientsInList.size
     val tokens = StorePersonalizer.AVAILABLE_TOKENS
+    val scope = rememberCoroutineScope()
+    val geminiService = remember { GeminiAiService() }
+    val aiPreviewByEmail = remember { mutableStateMapOf<String, PersonalizedStoreEmailOutcome>() }
+    var isGeneratingAiPreview by remember { mutableStateOf(false) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -430,6 +441,18 @@ fun CampaignEditorDialog(
                             }
                         }
                         Spacer(modifier = Modifier.height(6.dp))
+                        val aiOutcome = aiPreviewByEmail[sampleContact.email]
+                        val renderedPreviewSubject = aiOutcome?.subject
+                            ?: StorePersonalizer.renderTemplate(subject.ifBlank { "(No subject)" }, sampleContact, scrapeRows)
+                        val renderedPreviewBody = aiOutcome?.body
+                            ?: StorePersonalizer.composeFullPreviewBody(
+                                bodyTemplate = bodyTemplate,
+                                ctaText = ctaText,
+                                contact = sampleContact,
+                                scrapeRows = scrapeRows,
+                                unsubscribeFooterEnabled = unsubscribeFooterEnabled,
+                                unsubscribeFooterText = unsubscribeFooterText
+                            )
                         Text(
                             text = "From: ${selectedSenderAccount?.email ?: "(Select Gmail Sender)"}",
                             style = MaterialTheme.typography.labelSmall,
@@ -437,23 +460,67 @@ fun CampaignEditorDialog(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Subject: ${StorePersonalizer.renderTemplate(subject.ifBlank { "(No subject)" }, sampleContact, scrapeRows)}",
+                            text = "Subject: $renderedPreviewSubject",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
+                        if (aiOutcome != null) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = if (aiOutcome.usedGemini) {
+                                    "Tailored via Gemini AI (${aiOutcome.modelUsed})"
+                                } else {
+                                    aiOutcome.fallbackReason ?: "Tailored via Local Store Personalizer"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = StorePersonalizer.composeFullPreviewBody(
-                                bodyTemplate = bodyTemplate,
-                                ctaText = ctaText,
-                                contact = sampleContact,
-                                scrapeRows = scrapeRows,
-                                unsubscribeFooterEnabled = unsubscribeFooterEnabled,
-                                unsubscribeFooterText = unsubscribeFooterText
-                            ),
+                            text = renderedPreviewBody,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    isGeneratingAiPreview = true
+                                    scope.launch {
+                                        val res = geminiService.personalizeStoreMessage(
+                                            contact = sampleContact,
+                                            scrapeRows = scrapeRows,
+                                            baseSubject = subject,
+                                            baseBodyTemplate = bodyTemplate,
+                                            ctaText = ctaText,
+                                            unsubscribeFooterEnabled = unsubscribeFooterEnabled,
+                                            unsubscribeFooterText = unsubscribeFooterText
+                                        )
+                                        aiPreviewByEmail[sampleContact.email] = res
+                                        isGeneratingAiPreview = false
+                                    }
+                                },
+                                enabled = !isGeneratingAiPreview,
+                                modifier = Modifier.height(48.dp).testTag("campaign_ai_personalize_btn")
+                            ) {
+                                if (isGeneratingAiPreview) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (isGeneratingAiPreview) "Personalizing..." else "AI Personalize Store")
+                            }
+                            if (aiOutcome != null) {
+                                TextButton(
+                                    onClick = { aiPreviewByEmail.remove(sampleContact.email) },
+                                    modifier = Modifier.height(48.dp)
+                                ) {
+                                    Text("Reset")
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -539,14 +606,14 @@ fun CampaignEditorDialog(
                     }
                 }
 
-                if (!validationError.isNullOrBlank()) {
+                validationError?.takeIf { it.isNotBlank() }?.let { err ->
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
                         shape = MaterialTheme.shapes.small,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = validationError!!,
+                            text = err,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.padding(12.dp)

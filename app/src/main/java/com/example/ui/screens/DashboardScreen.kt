@@ -88,6 +88,7 @@ fun DashboardScreen(
     onViewAllCampaigns: () -> Unit,
     onClearRecentAnalysis: () -> Unit,
     onClearActivity: () -> Unit,
+    onClearWorkspaceOverviewJobs: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val contacts = (contactsState as? UiState.Success)?.data
@@ -96,6 +97,7 @@ fun DashboardScreen(
 
     var showClearAnalysisDialog by remember { mutableStateOf(false) }
     var showClearActivityDialog by remember { mutableStateOf(false) }
+    var showClearOverviewJobsDialog by remember { mutableStateOf(false) }
 
     val analysisCampaigns = remember(campaigns, historyClearState.recentAnalysisClearedAtMs) {
         val list = campaigns.orEmpty()
@@ -106,12 +108,18 @@ fun DashboardScreen(
         }
     }
 
-    val recentActivityCampaigns = remember(campaigns, historyClearState.activityClearedAtMs) {
+    val recentActivityCampaigns = remember(
+        campaigns,
+        historyClearState.activityClearedAtMs,
+        historyClearState.overviewJobsClearedAtMs
+    ) {
         val list = campaigns.orEmpty()
-        val filtered = if (historyClearState.activityClearedAtMs <= 0L) list
-        else list.filter { camp ->
-            val tsMs = (camp.updatedAt ?: camp.createdAt)?.toDate()?.time ?: 0L
-            tsMs > historyClearState.activityClearedAtMs
+        val filtered = list.filter { camp ->
+            val tsMs = (camp.updatedAt ?: camp.createdAt)?.toDate()?.time
+            val visibleAfterActivityClear = if (historyClearState.activityClearedAtMs <= 0L) true
+            else (tsMs ?: 0L) > historyClearState.activityClearedAtMs
+            val visibleInOverview = historyClearState.isVisibleInWorkspaceOverview(tsMs)
+            visibleAfterActivityClear && visibleInOverview
         }
         filtered.take(5)
     }
@@ -143,7 +151,19 @@ fun DashboardScreen(
         item {
             SectionHeader(
                 title = "Workspace Overview",
-                subtitle = "Live telemetry synchronized from Firestore & Gmail API"
+                subtitle = "Live telemetry synchronized from Firestore & Gmail API",
+                action = {
+                    if (recentActivityCampaigns.isNotEmpty()) {
+                        TextButton(
+                            onClick = { showClearOverviewJobsDialog = true },
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("dashboard_clear_overview_jobs_btn")
+                        ) {
+                            Text("Clear", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
             )
         }
 
@@ -285,7 +305,7 @@ fun DashboardScreen(
                         )
                         val replyRateValue = if (syncedReplyThreadsCount != null && submittedEmails > 0L) {
                             val pct = (syncedReplyThreadsCount.toDouble() / submittedEmails.toDouble()) * 100.0
-                            String.format("%.1f%%", pct.coerceAtMost(100.0))
+                            String.format(java.util.Locale.US, "%.1f%%", pct.coerceAtMost(100.0))
                         } else {
                             "—"
                         }
@@ -425,14 +445,23 @@ fun DashboardScreen(
 
             val recent = recentActivityCampaigns
             if (recent.isEmpty()) {
-                val clearedByUser = !campaigns.isNullOrEmpty() && historyClearState.activityClearedAtMs > 0L
+                val clearedOverviewOnly = !campaigns.isNullOrEmpty() && historyClearState.overviewJobsClearedAtMs > 0L
+                val clearedByUser = !campaigns.isNullOrEmpty() &&
+                    (historyClearState.activityClearedAtMs > 0L || clearedOverviewOnly)
                 item {
                     EmptyStateCard(
-                        title = if (clearedByUser) "Recent activity cleared" else "No campaigns created yet",
-                        description = if (clearedByUser) {
-                            "Your contacts, campaigns, and Gmail accounts are still safe. New campaign updates will appear here."
-                        } else {
-                            "Create your first outreach campaign or import a CSV prospect list to begin sending."
+                        title = when {
+                            clearedOverviewOnly -> "Workspace Overview jobs cleared"
+                            clearedByUser -> "Recent activity cleared"
+                            else -> "No campaigns created yet"
+                        },
+                        description = when {
+                            clearedOverviewOnly ->
+                                "Only the jobs shown in Workspace Overview were removed. Your total activity/history, KPI stats, contacts, campaigns, and Gmail accounts remain intact."
+                            clearedByUser ->
+                                "Your contacts, campaigns, and Gmail accounts are still safe. New campaign updates will appear here."
+                            else ->
+                                "Create your first outreach campaign or import a CSV prospect list to begin sending."
                         },
                         icon = Icons.Outlined.PlayArrow,
                         actionLabel = if (clearedByUser) "View All Campaigns" else "Create First Campaign",
@@ -550,6 +579,32 @@ fun DashboardScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showClearActivityDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showClearOverviewJobsDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearOverviewJobsDialog = false },
+            title = { Text("Clear Workspace Overview jobs?") },
+            text = {
+                Text("This clears only the jobs shown in Workspace Overview. It will NOT clear total activity/history, KPI stats, contacts, campaigns, Analytics, or Gmail accounts.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearOverviewJobsDialog = false
+                        onClearWorkspaceOverviewJobs()
+                    },
+                    modifier = Modifier.testTag("confirm_clear_overview_jobs_btn")
+                ) {
+                    Text("Clear Jobs")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearOverviewJobsDialog = false }) {
                     Text("Cancel")
                 }
             }

@@ -14,6 +14,13 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.admin == true ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -50,6 +57,21 @@ service cloud.firestore {
         data.notifyGmailAuth is bool &&
         data.unsubscribeFooterEnabled is bool &&
         data.unsubscribeFooterText is string && data.unsubscribeFooterText.size() <= 500 &&
+        isOptionalBool(data, 'profileCompleted') &&
+        isOptionalString(data, 'phoneNumber', 40) &&
+        isOptionalString(data, 'country', 80) &&
+        isOptionalString(data, 'city', 80) &&
+        isOptionalString(data, 'businessRole', 120) &&
+        isOptionalString(data, 'website', 240) &&
+        (!('avatarType' in data) || data.avatarType in ['', 'PHOTO', 'PRESET', 'INITIALS']) &&
+        isOptionalString(data, 'avatarValue', 80000) &&
+        isOptionalInt(data, 'avatarUpdatedAtMs', 0) &&
+        isOptionalBool(data, 'verificationGateEnforced') &&
+        isOptionalBool(data, 'emailVerified') &&
+        isOptionalInt(data, 'emailVerifiedAtMs', 0) &&
+        isOptionalBool(data, 'phoneVerified') &&
+        isOptionalString(data, 'phoneVerifiedNumber', 40) &&
+        isOptionalInt(data, 'phoneVerifiedAtMs', 0) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -73,6 +95,7 @@ service cloud.firestore {
         isOptionalInt(data, 'tokenExpiryEpochMs', 0) &&
         data.status in ['CONNECTED', 'TOKEN_EXPIRED', 'ERROR', 'DISCONNECTED'] &&
         isOptionalBool(data, 'defaultAccount') &&
+        isOptionalBool(data, 'hasModifyScope') &&
         data.dailySentCount is int && data.dailySentCount >= 0 && data.dailySentCount <= 10000 &&
         data.dailyLimit is int && data.dailyLimit >= 1 && data.dailyLimit <= 5000 &&
         data.totalSentCount is int && data.totalSentCount >= 0 &&
@@ -163,13 +186,13 @@ service cloud.firestore {
       allow list: if isOwner(userId);
       allow create: if isOwner(userId) && isValidId(userId) &&
         incoming().keys().hasAll(['userId', 'displayName', 'email', 'dailySendQuota', 'defaultSendIntervalSec', 'notifyCampaignStart', 'notifyCampaignComplete', 'notifyCampaignError', 'notifyGmailAuth', 'unsubscribeFooterEnabled', 'unsubscribeFooterText', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'dailySendQuota', 'defaultSendIntervalSec', 'notifyCampaignStart', 'notifyCampaignComplete', 'notifyCampaignError', 'notifyGmailAuth', 'unsubscribeFooterEnabled', 'unsubscribeFooterText', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'dailySendQuota', 'defaultSendIntervalSec', 'notifyCampaignStart', 'notifyCampaignComplete', 'notifyCampaignError', 'notifyGmailAuth', 'unsubscribeFooterEnabled', 'unsubscribeFooterText', 'profileCompleted', 'phoneNumber', 'country', 'city', 'businessRole', 'website', 'avatarType', 'avatarValue', 'avatarUpdatedAtMs', 'verificationGateEnforced', 'emailVerified', 'emailVerifiedAtMs', 'phoneVerified', 'phoneVerifiedNumber', 'phoneVerifiedAtMs', 'createdAt', 'updatedAt']) &&
         isValidUserSettings(incoming(), userId);
       allow update: if isOwner(userId) && isValidId(userId) &&
         isValidUserSettings(incoming(), userId) &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'dailySendQuota', 'defaultSendIntervalSec', 'notifyCampaignStart', 'notifyCampaignComplete', 'notifyCampaignError', 'notifyGmailAuth', 'unsubscribeFooterEnabled', 'unsubscribeFooterText', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'dailySendQuota', 'defaultSendIntervalSec', 'notifyCampaignStart', 'notifyCampaignComplete', 'notifyCampaignError', 'notifyGmailAuth', 'unsubscribeFooterEnabled', 'unsubscribeFooterText', 'profileCompleted', 'phoneNumber', 'country', 'city', 'businessRole', 'website', 'avatarType', 'avatarValue', 'avatarUpdatedAtMs', 'verificationGateEnforced', 'emailVerified', 'emailVerifiedAtMs', 'phoneVerified', 'phoneVerifiedNumber', 'phoneVerifiedAtMs', 'updatedAt']);
       allow delete: if false;
 
       match /gmail_accounts/{accountId} {
@@ -177,13 +200,13 @@ service cloud.firestore {
         allow list: if isOwner(userId);
         allow create: if isOwner(userId) && isValidId(accountId) &&
           incoming().keys().hasAll(['userId', 'email', 'displayName', 'status', 'dailySentCount', 'dailyLimit', 'totalSentCount', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['userId', 'email', 'displayName', 'googleAccountId', 'photoUrl', 'encryptedAccessToken', 'encryptedRefreshToken', 'tokenExpiryEpochMs', 'status', 'defaultAccount', 'dailySentCount', 'dailyLimit', 'totalSentCount', 'lastError', 'lastVerifiedAt', 'lastUsedAt', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'email', 'displayName', 'googleAccountId', 'photoUrl', 'encryptedAccessToken', 'encryptedRefreshToken', 'tokenExpiryEpochMs', 'status', 'defaultAccount', 'hasModifyScope', 'dailySentCount', 'dailyLimit', 'totalSentCount', 'lastError', 'lastVerifiedAt', 'lastUsedAt', 'createdAt', 'updatedAt']) &&
           isValidGmailAccount(incoming(), userId);
         allow update: if isOwner(userId) && isValidId(accountId) &&
           isValidGmailAccount(incoming(), userId) &&
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'googleAccountId', 'photoUrl', 'encryptedAccessToken', 'encryptedRefreshToken', 'tokenExpiryEpochMs', 'status', 'defaultAccount', 'dailySentCount', 'dailyLimit', 'totalSentCount', 'lastError', 'lastVerifiedAt', 'lastUsedAt', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'googleAccountId', 'photoUrl', 'encryptedAccessToken', 'encryptedRefreshToken', 'tokenExpiryEpochMs', 'status', 'defaultAccount', 'hasModifyScope', 'dailySentCount', 'dailyLimit', 'totalSentCount', 'lastError', 'lastVerifiedAt', 'lastUsedAt', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(accountId);
       }
 
@@ -264,6 +287,159 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['read']);
         allow delete: if isOwner(userId) && isValidId(notificationId);
       }
+
+      match /entitlements/{entitlementId} {
+        allow get: if isOwner(userId) && isValidId(entitlementId);
+        allow list: if isOwner(userId);
+        allow create, update: if isOwner(userId) &&
+          entitlementId == 'premium' &&
+          incoming().keys().hasAll(['userId', 'tier', 'active', 'redeemedCodeHash', 'redeemedAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'tier', 'active', 'redeemedCodeHash', 'expiresAtEpochMs', 'redeemedAt', 'updatedAt']) &&
+          incoming().userId == userId &&
+          incoming().tier is string && incoming().tier.size() >= 1 && incoming().tier.size() <= 40 &&
+          incoming().active is bool &&
+          incoming().redeemedCodeHash is string && incoming().redeemedCodeHash.matches('^[a-f0-9]{64}$') &&
+          (!('expiresAtEpochMs' in incoming()) || incoming().expiresAtEpochMs == null || (incoming().expiresAtEpochMs is int && incoming().expiresAtEpochMs >= 0)) &&
+          isValidTimestamp(incoming().redeemedAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          !exists(/databases/$(database)/documents/redeemCodes/$(incoming().redeemedCodeHash)/redemptions/$(userId)) &&
+          existsAfter(/databases/$(database)/documents/redeemCodes/$(incoming().redeemedCodeHash)/redemptions/$(userId));
+        allow delete: if false;
+      }
+    }
+
+    // Hashed redeem codes managed by admins (Console / Admin SDK / admin claim).
+    // Document ID is lowercase hex SHA-256 of the uppercase trimmed code.
+    match /redeemCodes/{codeHash} {
+      allow get: if isSignedIn() && codeHash.matches('^[a-f0-9]{64}$');
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        codeHash.matches('^[a-f0-9]{64}$') &&
+        incoming().keys().hasAll(['active', 'tier', 'maxUses', 'usedCount']) &&
+        incoming().keys().hasOnly(['active', 'tier', 'maxUses', 'usedCount', 'expiresAtEpochMs', 'createdAt', 'updatedAt']) &&
+        incoming().active is bool &&
+        incoming().tier is string && incoming().tier.size() >= 1 && incoming().tier.size() <= 40 &&
+        incoming().maxUses is int && incoming().maxUses >= 1 &&
+        incoming().usedCount is int && incoming().usedCount == 0 &&
+        (!('expiresAtEpochMs' in incoming()) || incoming().expiresAtEpochMs == null || (incoming().expiresAtEpochMs is int && incoming().expiresAtEpochMs >= 0)) &&
+        isOptionalTimestamp(incoming(), 'createdAt') &&
+        isOptionalTimestamp(incoming(), 'updatedAt');
+      allow update: if (
+        isAdmin() &&
+        codeHash.matches('^[a-f0-9]{64}$') &&
+        incoming().active is bool &&
+        incoming().maxUses is int && incoming().maxUses >= 1 &&
+        incoming().usedCount is int && incoming().usedCount >= 0
+      ) || (
+        isSignedIn() &&
+        codeHash.matches('^[a-f0-9]{64}$') &&
+        existing().active == true &&
+        existing().maxUses is int &&
+        existing().usedCount is int &&
+        existing().usedCount < existing().maxUses &&
+        (!('expiresAtEpochMs' in existing()) || existing().expiresAtEpochMs == null || existing().expiresAtEpochMs == 0 || request.time.toMillis() <= existing().expiresAtEpochMs) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['usedCount', 'updatedAt']) &&
+        incoming().usedCount == existing().usedCount + 1 &&
+        isValidTimestamp(incoming().updatedAt) &&
+        !exists(/databases/$(database)/documents/redeemCodes/$(codeHash)/redemptions/$(request.auth.uid)) &&
+        existsAfter(/databases/$(database)/documents/redeemCodes/$(codeHash)/redemptions/$(request.auth.uid))
+      );
+      allow delete: if isAdmin() && codeHash.matches('^[a-f0-9]{64}$');
+
+      match /redemptions/{userId} {
+        allow get: if (isOwner(userId) || isAdmin()) && codeHash.matches('^[a-f0-9]{64}$');
+        allow list: if isAdmin();
+        allow create: if isOwner(userId) &&
+          codeHash.matches('^[a-f0-9]{64}$') &&
+          incoming().keys().hasAll(['userId', 'redeemedAt']) &&
+          incoming().keys().hasOnly(['userId', 'redeemedAt']) &&
+          incoming().userId == userId &&
+          isValidTimestamp(incoming().redeemedAt) &&
+          exists(/databases/$(database)/documents/redeemCodes/$(codeHash)) &&
+          getAfter(/databases/$(database)/documents/redeemCodes/$(codeHash)).data.usedCount == get(/databases/$(database)/documents/redeemCodes/$(codeHash)).data.usedCount + 1;
+        allow update, delete: if false;
+      }
+    }
+
+    // Admin registry provisioned via Firebase Console / Admin SDK only.
+    match /admins/{adminUid} {
+      allow get: if isOwner(adminUid) && isValidId(adminUid);
+      allow list, write: if false;
+    }
+
+    // Customer Assistant configuration (FAQs, greeting, contact hours) managed by admins.
+    match /appSettings/{settingId} {
+      allow get: if isSignedIn() && settingId == 'assistant';
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() &&
+        settingId == 'assistant' &&
+        incoming().keys().hasAll(['assistantName', 'greeting', 'supportEmail', 'supportHours', 'enabled', 'faqs', 'updatedAt']) &&
+        incoming().keys().hasOnly(['assistantName', 'greeting', 'supportEmail', 'supportHours', 'enabled', 'faqs', 'updatedAt']) &&
+        incoming().assistantName is string && incoming().assistantName.size() >= 1 && incoming().assistantName.size() <= 120 &&
+        incoming().greeting is string && incoming().greeting.size() <= 1000 &&
+        incoming().supportEmail is string && incoming().supportEmail.size() <= 254 &&
+        incoming().supportHours is string && incoming().supportHours.size() <= 120 &&
+        incoming().enabled is bool &&
+        incoming().faqs is list && incoming().faqs.size() <= 50 &&
+        isValidTimestamp(incoming().updatedAt);
+      allow delete: if isAdmin() && settingId == 'assistant';
+    }
+
+    // User-submitted Customer Support messages and Admin replies.
+    match /supportMessages/{messageId} {
+      allow get, list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() &&
+        isValidId(messageId) &&
+        incoming().keys().hasAll(['userId', 'userName', 'userEmail', 'category', 'subject', 'message', 'status', 'adminReply', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'userName', 'userEmail', 'category', 'subject', 'message', 'status', 'adminReply', 'createdAt', 'updatedAt']) &&
+        incoming().userId == request.auth.uid &&
+        incoming().userName is string && incoming().userName.size() <= 120 &&
+        incoming().userEmail is string && incoming().userEmail.size() <= 254 &&
+        incoming().category in ['GENERAL', 'GMAIL_SYNC', 'REDEEM_PREMIUM', 'TECHNICAL'] &&
+        incoming().subject is string && incoming().subject.size() >= 3 && incoming().subject.size() <= 120 &&
+        incoming().message is string && incoming().message.size() >= 10 && incoming().message.size() <= 2000 &&
+        incoming().status == 'OPEN' &&
+        incoming().adminReply == '' &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt);
+      allow update: if isAdmin() &&
+        isValidId(messageId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().status in ['OPEN', 'IN_PROGRESS', 'REPLIED', 'RESOLVED'] &&
+        incoming().adminReply is string && incoming().adminReply.size() <= 4000 &&
+        isOptionalTimestamp(incoming(), 'repliedAt') &&
+        isValidTimestamp(incoming().updatedAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminReply', 'repliedAt', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(messageId);
+    }
+
+    // User-submitted Admin Requests (e.g. Premium / Account help) and Admin status notes.
+    match /adminRequests/{requestId} {
+      allow get, list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() &&
+        isValidId(requestId) &&
+        incoming().keys().hasAll(['userId', 'userName', 'userEmail', 'requestType', 'title', 'details', 'status', 'adminNote', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'userName', 'userEmail', 'requestType', 'title', 'details', 'status', 'adminNote', 'createdAt', 'updatedAt']) &&
+        incoming().userId == request.auth.uid &&
+        incoming().userName is string && incoming().userName.size() <= 120 &&
+        incoming().userEmail is string && incoming().userEmail.size() <= 254 &&
+        incoming().requestType in ['PREMIUM_HELP', 'ACCOUNT_HELP', 'FEATURE_REQUEST', 'OTHER'] &&
+        incoming().title is string && incoming().title.size() >= 3 && incoming().title.size() <= 120 &&
+        incoming().details is string && incoming().details.size() >= 10 && incoming().details.size() <= 2000 &&
+        incoming().status == 'PENDING' &&
+        incoming().adminNote == '' &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt);
+      allow update: if isAdmin() &&
+        isValidId(requestId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().status in ['PENDING', 'IN_REVIEW', 'APPROVED', 'REJECTED', 'COMPLETED'] &&
+        incoming().adminNote is string && incoming().adminNote.size() <= 4000 &&
+        isValidTimestamp(incoming().updatedAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(requestId);
     }
   }
 }

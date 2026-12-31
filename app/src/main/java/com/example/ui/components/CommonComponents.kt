@@ -3,6 +3,8 @@ package com.example.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -69,8 +71,119 @@ import androidx.compose.ui.graphics.Brush
 import com.example.ui.theme.LocalIsDarkTheme
 import com.google.firebase.Timestamp
 import java.text.SimpleDateFormat
+import androidx.compose.material3.ripple
+import androidx.compose.runtime.remember
+import androidx.compose.ui.semantics.Role
 import java.util.Date
 import java.util.Locale
+
+/**
+ * Tasteful, professional blue header gradient used on the main app bar and modal headers.
+ * Keeps crisp high contrast for white titles and frosted circular glass icon buttons.
+ */
+fun blueHeaderGradientBrush(isDark: Boolean): Brush = if (isDark) {
+    Brush.linearGradient(
+        colors = listOf(
+            Color(0xFF0F295C),
+            Color(0xFF194494),
+            Color(0xFF123474)
+        )
+    )
+} else {
+    Brush.linearGradient(
+        colors = listOf(
+            Color(0xFF1D4ED8),
+            Color(0xFF2563EB),
+            Color(0xFF1E40AF)
+        )
+    )
+}
+
+/**
+ * Subtle frosted circular glass icon button (48.dp accessible touch target wrapping a
+ * crisp 38.dp translucent circle with a soft thin border and gentle top specular highlight).
+ * Designed primarily to sit cleanly on the blue gradient header.
+ */
+@Composable
+fun FrostedCircleIconButton(
+    onClick: () -> Unit,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onDarkHeader: Boolean = true,
+    content: @Composable () -> Unit
+) {
+    val isDark = LocalIsDarkTheme.current
+    val fillColor = when {
+        onDarkHeader -> Color.White.copy(alpha = if (isDark) 0.13f else 0.17f)
+        isDark -> Color.White.copy(alpha = 0.08f)
+        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+    }
+    val borderBrush = if (onDarkHeader) {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = if (isDark) 0.34f else 0.42f),
+                Color.White.copy(alpha = if (isDark) 0.10f else 0.14f)
+            )
+        )
+    } else {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = if (isDark) 0.20f else 0.90f),
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.70f)
+            )
+        )
+    }
+    val topHighlightBrush = Brush.verticalGradient(
+        colors = listOf(
+            Color.White.copy(alpha = if (onDarkHeader) 0.20f else if (isDark) 0.10f else 0.55f),
+            Color.Transparent
+        )
+    )
+    val contentTint = when {
+        onDarkHeader -> Color.White.copy(alpha = if (enabled) 1f else 0.5f)
+        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.45f)
+    }
+    val interactionSource = remember { MutableInteractionSource() }
+
+    Box(
+        modifier = modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                onClickLabel = contentDescription,
+                interactionSource = interactionSource,
+                indication = ripple(bounded = false, radius = 22.dp, color = if (onDarkHeader) Color.White else MaterialTheme.colorScheme.primary),
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            modifier = Modifier.size(38.dp),
+            shape = CircleShape,
+            color = fillColor,
+            border = BorderStroke(1.dp, borderBrush)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                // Gentle top specular highlight inside the circular button
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(18.dp)
+                        .background(topHighlightBrush)
+                )
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.material3.LocalContentColor provides contentTint
+                ) {
+                    content()
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun SaaSCard(
@@ -78,24 +191,65 @@ fun SaaSCard(
     content: @Composable () -> Unit
 ) {
     val isDark = LocalIsDarkTheme.current
-    val container = if (isDark) {
-        MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+    // Mostly solid professional surface with only very light glass translucency
+    val cardBrush = if (isDark) {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color(0xFF121C30).copy(alpha = 0.96f),
+                Color(0xFF0E1626).copy(alpha = 0.94f)
+            )
+        )
     } else {
-        MaterialTheme.colorScheme.surface
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.98f),
+                Color(0xFFF9FBFE).copy(alpha = 0.96f)
+            )
+        )
     }
-    val borderColor = if (isDark) {
-        Color.White.copy(alpha = 0.09f)
+    val borderBrush = if (isDark) {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.14f),
+                Color.White.copy(alpha = 0.05f)
+            )
+        )
     } else {
-        MaterialTheme.colorScheme.outlineVariant
+        Brush.verticalGradient(
+            colors = listOf(
+                Color(0xFFCBD5E1).copy(alpha = 0.72f),
+                Color(0xFFE2E8F0)
+            )
+        )
     }
+    val topHighlightBrush = Brush.horizontalGradient(
+        colors = if (isDark) {
+            listOf(Color.Transparent, Color.White.copy(alpha = 0.15f), Color.Transparent)
+        } else {
+            listOf(Color.Transparent, Color.White.copy(alpha = 0.85f), Color.Transparent)
+        }
+    )
     Card(
         modifier = modifier,
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = container),
-        border = BorderStroke(1.dp, borderColor),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 4.dp else 1.dp)
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        border = BorderStroke(1.dp, borderBrush),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 2.dp else 1.dp)
     ) {
-        content()
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(cardBrush)
+        ) {
+            content()
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(topHighlightBrush)
+            )
+        }
     }
 }
 
@@ -107,8 +261,8 @@ fun HelpHintBanner(
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.2f))
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.90f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.25f))
     ) {
         Row(
             modifier = Modifier.padding(12.dp),
@@ -392,7 +546,7 @@ fun EmptyStateCard(
                 modifier = Modifier
                     .size(52.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(

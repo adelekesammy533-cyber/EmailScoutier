@@ -4,6 +4,7 @@ import com.example.BuildConfig
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.CancellationException
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Response
@@ -103,6 +104,13 @@ data class GmailModifyMessageRequest(
     val removeLabelIds: List<String> = emptyList()
 )
 
+enum class GmailFolderTab(val label: String, val gmailQuery: String) {
+    INBOX("Inbox", "in:inbox"),
+    SENT("Sent", "in:sent"),
+    DRAFTS("Drafts", "in:drafts"),
+    ALL("All", "in:anywhere")
+}
+
 data class InboxThreadItem(
     val threadId: String,
     val latestMessageId: String,
@@ -114,7 +122,12 @@ data class InboxThreadItem(
     val timestampMs: Long,
     val isUnread: Boolean,
     val messageCount: Int,
-    val isInInbox: Boolean
+    val isInInbox: Boolean,
+    val recipientEmail: String = "",
+    val isSent: Boolean = false,
+    val isDraft: Boolean = false,
+    val isFromCampaignLog: Boolean = false,
+    val campaignName: String = ""
 )
 
 data class InboxMessageItem(
@@ -171,6 +184,13 @@ interface GmailRestApi {
         @Path("id") threadId: String,
         @Query("format") format: String = "full"
     ): Response<GmailThreadDetailResponse>
+
+    @GET("gmail/v1/users/me/messages/{id}")
+    suspend fun getMessage(
+        @Header("Authorization") bearerToken: String,
+        @Path("id") messageId: String,
+        @Query("format") format: String = "full"
+    ): Response<GmailMessageDetail>
 
     @POST("gmail/v1/users/me/messages/{id}/modify")
     suspend fun modifyMessage(
@@ -258,6 +278,8 @@ object GmailApiClient {
                     else -> GmailSendOutcome.Error(response.code(), errBody)
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             GmailSendOutcome.Error(-1, e.localizedMessage ?: "Network failure submitting to Gmail API")
         }
@@ -266,15 +288,21 @@ object GmailApiClient {
     suspend fun fetchInboxThreads(
         accessToken: String,
         query: String = "",
-        maxResults: Int = 20,
+        maxResults: Int = 30,
+        folder: GmailFolderTab = GmailFolderTab.INBOX,
         restApi: GmailRestApi = api
     ): Result<List<InboxThreadItem>> {
         return try {
-            val effectiveQuery = query.trim().ifBlank { "in:inbox" }
+            val trimmed = query.trim()
+            val effectiveQuery = when {
+                trimmed.isBlank() -> folder.gmailQuery
+                folder == GmailFolderTab.ALL -> trimmed
+                else -> "${folder.gmailQuery} ($trimmed)"
+            }
             val listResp = restApi.listThreads(
                 bearerToken = "Bearer $accessToken",
                 query = effectiveQuery,
-                maxResults = maxResults.coerceIn(1, 30)
+                maxResults = maxResults.coerceIn(1, 50)
             )
             if (!listResp.isSuccessful) {
                 return Result.failure(
@@ -291,32 +319,148 @@ object GmailApiClient {
                 val latest = messages.last()
                 val headers = latest.payload?.headers.orEmpty()
                 val fromHeader = headerValue(headers, "From")
+                val toHeader = headerValue(headers, "To")
                 val subject = headerValue(headers, "Subject").ifBlank { "(No Subject)" }
                 val rfcId = headerValue(headers, "Message-ID")
                 val isUnread = messages.any { "UNREAD" in it.labelIds }
                 val isInInbox = messages.any { "INBOX" in it.labelIds }
+                val isSent = messages.any { "SENT" in it.labelIds }
+                val isDraft = messages.any { "DRAFT" in it.labelIds }
                 val ts = latest.internalDate.toLongOrNull() ?: 0L
                 val emailOnly = extractEmailAddress(fromHeader)
+                val toEmailOnly = extractEmailAddress(toHeader)
+                val senderLabel = formatThreadDisplaySender(
+                    fromHeader = fromHeader,
+                    fromEmail = emailOnly,
+                    toEmail = toEmailOnly,
+                    isSent = isSent,
+                    isInInbox = isInInbox,
+                    folder = folder
+                )
                 items.add(
                     InboxThreadItem(
                         threadId = ref.id,
                         latestMessageId = latest.id,
                         rfcMessageId = rfcId,
-                        sender = fromHeader.substringBefore('<').trim().trim('"').ifBlank { emailOnly.ifBlank { "Unknown sender" } },
+                        sender = senderLabel,
                         senderEmail = emailOnly,
                         subject = subject,
                         snippet = decodeBasicHtmlEntities(latest.snippet.ifBlank { ref.snippet }),
                         timestampMs = ts,
                         isUnread = isUnread,
                         messageCount = messages.size,
-                        isInInbox = isInInbox
+                        isInInbox = isInInbox,
+                        recipientEmail = toEmailOnly,
+                        isSent = isSent,
+                        isDraft = isDraft
                     )
                 )
             }
             Result.success(items.sortedByDescending { it.timestampMs })
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    suspend fun fetchMessageById(
+        accessToken: String,
+        messageId: String,
+        restApi: GmailRestApi = api
+    ): Result<InboxMessageItem> {
+        return try {
+            val resp = restApi.getMessage("Bearer $accessToken", messageId, format = "full")
+            if (!resp.isSuccessful) {
+                return Result.failure(
+                    IllegalStateException("HTTP ${resp.code()}: ${resp.errorBody()?.string()?.take(200) ?: resp.message()}")
+                )
+            }
+            val msg = resp.body() ?: return Result.failure(IllegalStateException("Message body was empty."))
+            val headers = msg.payload?.headers.orEmpty()
+            Result.success(
+                InboxMessageItem(
+                    messageId = msg.id,
+                    rfcMessageId = headerValue(headers, "Message-ID"),
+                    from = headerValue(headers, "From").ifBlank { "Unknown" },
+                    to = headerValue(headers, "To"),
+                    subject = headerValue(headers, "Subject").ifBlank { "(No Subject)" },
+                    bodyText = extractReadableBody(msg.payload).ifBlank { decodeBasicHtmlEntities(msg.snippet) },
+                    timestampMs = msg.internalDate.toLongOrNull() ?: 0L,
+                    isUnread = "UNREAD" in msg.labelIds
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun mergeAndDedupeSentItems(
+        gmailThreads: List<InboxThreadItem>,
+        campaignLogs: List<com.example.data.model.CampaignLog>,
+        campaignNamesById: Map<String, String>,
+        campaignSubjectsById: Map<String, String>,
+        accountEmail: String,
+        searchFilter: String = ""
+    ): List<InboxThreadItem> {
+        val seenMessageIds = mutableSetOf<String>()
+        val seenRecipientSubjects = mutableSetOf<String>()
+        val result = mutableListOf<InboxThreadItem>()
+
+        gmailThreads.forEach { thread ->
+            if (thread.latestMessageId.isNotBlank()) seenMessageIds.add(thread.latestMessageId)
+            val recKey = "${thread.recipientEmail.lowercase()}|${thread.subject.lowercase().trim()}"
+            if (thread.recipientEmail.isNotBlank()) seenRecipientSubjects.add(recKey)
+            result.add(thread)
+        }
+
+        val needle = searchFilter.trim().lowercase()
+        campaignLogs
+            .filter { it.senderEmail.equals(accountEmail, ignoreCase = true) }
+            .forEach { log ->
+                val msgId = log.gmailMessageId.orEmpty()
+                val campName = campaignNamesById[log.campaignId].orEmpty()
+                val subject = campaignSubjectsById[log.campaignId].orEmpty().ifBlank { campName.ifBlank { "Campaign Email" } }
+                val recKey = "${log.recipientEmail.lowercase()}|${subject.lowercase().trim()}"
+
+                val matchesFilter = needle.isBlank() ||
+                    log.recipientEmail.lowercase().contains(needle) ||
+                    subject.lowercase().contains(needle) ||
+                    campName.lowercase().contains(needle)
+
+                val alreadyPresent = (msgId.isNotBlank() && msgId in seenMessageIds) ||
+                    (recKey in seenRecipientSubjects)
+
+                if (matchesFilter && !alreadyPresent) {
+                    if (msgId.isNotBlank()) seenMessageIds.add(msgId)
+                    seenRecipientSubjects.add(recKey)
+                    val tsMs = log.createdAt?.toDate()?.time ?: 0L
+                    result.add(
+                        InboxThreadItem(
+                            threadId = if (msgId.isNotBlank()) "msg_$msgId" else "log_${log.id.ifBlank { recKey }}",
+                            latestMessageId = msgId,
+                            rfcMessageId = "",
+                            sender = "To: ${log.recipientEmail}",
+                            senderEmail = log.recipientEmail,
+                            subject = subject,
+                            snippet = if (campName.isNotBlank()) "Campaign: $campName · Sent via ${log.senderEmail}" else "Sent via ${log.senderEmail}",
+                            timestampMs = tsMs,
+                            isUnread = false,
+                            messageCount = 1,
+                            isInInbox = false,
+                            recipientEmail = log.recipientEmail,
+                            isSent = true,
+                            isDraft = false,
+                            isFromCampaignLog = true,
+                            campaignName = campName
+                        )
+                    )
+                }
+            }
+
+        return result.sortedByDescending { it.timestampMs }
     }
 
     suspend fun fetchThreadMessages(
@@ -345,6 +489,8 @@ object GmailApiClient {
                 )
             }
             Result.success(parsed)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -371,6 +517,8 @@ object GmailApiClient {
                 resp.code() == 401 -> InboxActionOutcome.Failed("Gmail authorization expired. Reconnect this account in Gmail Accounts.")
                 else -> InboxActionOutcome.Failed("HTTP ${resp.code()}: ${resp.message().ifBlank { "Action failed" }}")
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             InboxActionOutcome.Failed(e.localizedMessage ?: "Network error updating message labels.")
         }
@@ -402,9 +550,32 @@ object GmailApiClient {
         return payload.body?.data?.takeIf { it.isNotBlank() }?.let { decodeBase64Url(it).trim() }.orEmpty()
     }
 
+    fun isSyntheticThreadId(threadId: String): Boolean {
+        return threadId.startsWith("msg_") || threadId.startsWith("log_")
+    }
+
+    fun formatThreadDisplaySender(
+        fromHeader: String,
+        fromEmail: String,
+        toEmail: String,
+        isSent: Boolean,
+        isInInbox: Boolean,
+        folder: GmailFolderTab
+    ): String {
+        if ((folder == GmailFolderTab.SENT || (isSent && !isInInbox)) && toEmail.isNotBlank()) {
+            return "To: $toEmail"
+        }
+        return fromHeader.substringBefore('<').trim().trim('"')
+            .ifBlank { fromEmail.ifBlank { "Unknown sender" } }
+    }
+
+    fun extractMimeDataForTest(part: GmailMessagePayload, mimeType: String): String =
+        findMimeData(part, mimeType)
+
     private fun findMimeData(part: GmailMessagePayload, mimeType: String): String {
-        if (part.mimeType.equals(mimeType, ignoreCase = true) && !part.body?.data.isNullOrBlank()) {
-            return part.body!!.data
+        val data = part.body?.data
+        if (part.mimeType.equals(mimeType, ignoreCase = true) && !data.isNullOrBlank()) {
+            return data
         }
         for (child in part.parts) {
             val found = findMimeData(child, mimeType)

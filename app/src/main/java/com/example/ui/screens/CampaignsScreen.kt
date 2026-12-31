@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.ViewAgenda
@@ -104,6 +105,9 @@ fun CampaignsScreen(
     onDelete: (String) -> Unit,
     externalCreateRequest: Boolean,
     onConsumeExternalCreateRequest: () -> Unit,
+    splitBatchMap: Map<String, Pair<String, String>> = emptyMap(),
+    onOpenSplitSend: () -> Unit = {},
+    onRetryFailed: (Campaign) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var filterStatus by remember { mutableStateOf<CampaignStatus?>(null) }
@@ -172,6 +176,7 @@ fun CampaignsScreen(
             onPause = { onPause(detailCampaign) },
             onStop = { onStop(detailCampaign) },
             onDuplicate = { onDuplicate(detailCampaign) },
+            onRetryFailed = { onRetryFailed(detailCampaign) },
             onEdit = {
                 editingCampaign = detailCampaign
                 isEditorOpen = true
@@ -203,7 +208,17 @@ fun CampaignsScreen(
                 item {
                     SectionHeader(
                         title = "Campaigns",
-                        subtitle = "Each campaign sends strictly from its assigned Gmail account"
+                        subtitle = "Each campaign sends strictly from its assigned Gmail account",
+                        action = {
+                            OutlinedButton(
+                                onClick = onOpenSplitSend,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("campaigns_open_split_send_btn")
+                            ) {
+                                Text("Split Send")
+                            }
+                        }
                     )
                 }
 
@@ -271,6 +286,100 @@ fun CampaignsScreen(
                     is UiState.Loading -> item { LoadingStateBox("Loading campaigns...") }
                     is UiState.Error -> item { ErrorBannerCard(campaignsState.message) }
                     is UiState.Success -> {
+                        val splitBatchGroups = filteredCampaigns
+                            .filter { splitBatchMap.containsKey(it.id) }
+                            .groupBy { splitBatchMap[it.id]?.first.orEmpty() }
+                            .filter { it.key.isNotBlank() }
+                        if (splitBatchGroups.isNotEmpty()) {
+                            splitBatchGroups.forEach { (batchId, batchCampaigns) ->
+                                item(key = "split_batch_$batchId") {
+                                    val batchLabel = splitBatchMap[batchCampaigns.first().id]?.second
+                                        ?.ifBlank { "Split Send Batch" }
+                                        ?: "Split Send Batch"
+                                    val totalAssigned = batchCampaigns.sumOf { it.totalRecipients }
+                                    val totalSent = batchCampaigns.sumOf { it.submittedCount }
+                                    val totalFailed = batchCampaigns.sumOf { it.failedCount }
+                                    val totalSkipped = batchCampaigns.sumOf { it.suppressedSkippedCount }
+                                    SaaSCard(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("split_batch_card_$batchId")
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = batchLabel,
+                                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                    Text(
+                                                        text = "${batchCampaigns.size} senders · $totalSent/$totalAssigned sent · $totalFailed failed · $totalSkipped skipped",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                            batchCampaigns.forEach { bc ->
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable { onSelectCampaign(bc.id) }
+                                                        .padding(vertical = 4.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = bc.senderSummary(),
+                                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = "${bc.submittedCount}/${bc.totalRecipients} sent · ${bc.failedCount} failed · ${bc.suppressedSkippedCount} skipped",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        CampaignStatusBadge(status = bc.campaignStatus)
+                                                        if (bc.failedCount > 0L && !bc.campaignStatus.isActiveExecution) {
+                                                            OutlinedButton(
+                                                                onClick = { onRetryFailed(bc) },
+                                                                modifier = Modifier
+                                                                    .height(48.dp)
+                                                                    .testTag("split_retry_failed_${bc.id}")
+                                                            ) {
+                                                                Icon(
+                                                                    Icons.Outlined.Refresh,
+                                                                    contentDescription = "Retry failed for ${bc.senderSummary()}",
+                                                                    modifier = Modifier.size(16.dp)
+                                                                )
+                                                                Spacer(modifier = Modifier.width(4.dp))
+                                                                Text("Retry")
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         if (filteredCampaigns.isEmpty()) {
                             item {
                                 EmptyStateCard(
@@ -370,7 +479,7 @@ private fun SenderGroupHeaderCard(group: SenderCampaignGroup) {
     val runningCount = group.campaigns.count { it.campaignStatus.isActiveExecution }
     Surface(
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+        color = MaterialTheme.colorScheme.secondaryContainer,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("sender_group_${group.groupKey}")
@@ -388,14 +497,14 @@ private fun SenderGroupHeaderCard(group: SenderCampaignGroup) {
                     Icon(
                         imageVector = Icons.Outlined.AlternateEmail,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = group.senderEmail,
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -418,7 +527,7 @@ private fun SenderGroupHeaderCard(group: SenderCampaignGroup) {
                     }
                 },
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
             )
         }
     }
@@ -600,6 +709,7 @@ private fun CampaignDetailView(
     onPause: () -> Unit,
     onStop: () -> Unit,
     onDuplicate: () -> Unit,
+    onRetryFailed: () -> Unit,
     onEdit: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -717,6 +827,18 @@ private fun CampaignDetailView(
                                 Text("Edit")
                             }
                         }
+                        if (campaign.failedCount > 0L && !campaign.campaignStatus.isActiveExecution) {
+                            FilledTonalButton(
+                                onClick = onRetryFailed,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("campaign_retry_failed_btn")
+                            ) {
+                                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Retry Failed (${campaign.failedCount})")
+                            }
+                        }
                         OutlinedButton(onClick = onDuplicate, modifier = Modifier.height(48.dp)) {
                             Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
@@ -732,7 +854,15 @@ private fun CampaignDetailView(
                                         putExtra(Intent.EXTRA_SUBJECT, "Campaign Results - ${campaign.name}")
                                         putExtra(Intent.EXTRA_TEXT, csv)
                                     }
-                                    context.startActivity(Intent.createChooser(share, "Export campaign results CSV"))
+                                    runCatching {
+                                        context.startActivity(Intent.createChooser(share, "Export campaign results CSV"))
+                                    }.onFailure {
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "No app available to share campaign results CSV.",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
                                 },
                                 modifier = Modifier
                                     .height(48.dp)

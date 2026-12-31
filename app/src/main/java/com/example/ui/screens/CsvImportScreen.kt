@@ -352,13 +352,14 @@ fun CsvImportScreen(
                         }
                         items(preview.invalidRows.take(15)) { inv ->
                             Surface(
-                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+                                color = MaterialTheme.colorScheme.errorContainer,
                                 shape = MaterialTheme.shapes.small,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
                                     text = "Row ${inv.rowNumber} (${inv.rawEmail.ifBlank { "blank" }}): ${inv.reason}",
                                     style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
                                     modifier = Modifier.padding(10.dp)
                                 )
                             }

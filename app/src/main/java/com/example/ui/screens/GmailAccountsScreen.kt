@@ -79,6 +79,9 @@ import com.example.ui.components.SaaSCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.formatTimestampShort
+import com.example.data.remote.GmailScopeSupport
+import com.example.ui.theme.AmberContainerLight
+import com.example.ui.theme.AmberOnContainerLight
 import com.example.ui.theme.CobaltContainerLight
 import com.example.ui.theme.CobaltOnContainerLight
 import com.example.ui.theme.MonoFontFamily
@@ -275,7 +278,7 @@ fun GmailAccountsScreen(
         item {
             Surface(
                 shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                color = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -285,14 +288,14 @@ fun GmailAccountsScreen(
                     Icon(
                         imageVector = Icons.Outlined.VerifiedUser,
                         contentDescription = "Multi-account OAuth security",
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = "Every Gmail account is authorized independently via Google's account selector (openid, email, profile, gmail.send, gmail.readonly) and stored in your private user-scoped collection with Android Keystore AES-256-GCM encryption.",
+                        text = GmailScopeSupport.IN_APP_SCOPE_EXPLANATION,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 }
             }
@@ -477,6 +480,41 @@ private fun GmailAccountCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+
+            if (GmailScopeSupport.needsModifyScopeUpgrade(
+                    isConnected = account.accountStatus == GmailAccountStatus.CONNECTED,
+                    hasModifyScope = account.hasModifyScope
+                )
+            ) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = AmberContainerLight,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = GmailScopeSupport.MODIFY_SCOPE_UPGRADE_BANNER,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AmberOnContainerLight
+                        )
+                        FilledTonalButton(
+                            onClick = onReconnect,
+                            enabled = !isBusy,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("upgrade_scope_gmail_${account.id}")
+                        ) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Reconnect & Grant Modify Scope")
+                        }
+                    }
+                }
+            }
 
             if (!account.lastError.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(10.dp))

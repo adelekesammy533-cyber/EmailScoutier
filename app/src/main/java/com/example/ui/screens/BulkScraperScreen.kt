@@ -110,6 +110,7 @@ fun BulkScraperScreen(
     onToggleEmailSelection: (String, String) -> Unit,
     onSelectAllEmails: () -> Unit,
     onImportSelected: (String, String, List<String>) -> Unit,
+    onSplitSendScraped: (() -> Unit)? = null,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -163,7 +164,7 @@ fun BulkScraperScreen(
         item {
             Surface(
                 shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                color = MaterialTheme.colorScheme.secondaryContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
@@ -387,6 +388,18 @@ fun BulkScraperScreen(
                             Text("Import (${state.selectedEmailCount})")
                         }
 
+                        if (onSplitSendScraped != null) {
+                            OutlinedButton(
+                                onClick = onSplitSendScraped,
+                                enabled = state.selectedEmailCount > 0 && !state.isImporting,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("scraper_split_send_button")
+                            ) {
+                                Text("Split Send (${state.selectedEmailCount})")
+                            }
+                        }
+
                         OutlinedButton(
                             onClick = onSelectAllEmails,
                             modifier = Modifier
@@ -405,7 +418,11 @@ fun BulkScraperScreen(
                                 putExtra(Intent.EXTRA_SUBJECT, "EmailScoutier Domain Scan Results")
                                 putExtra(Intent.EXTRA_TEXT, csv)
                             }
-                            context.startActivity(Intent.createChooser(sendIntent, "Export CSV results"))
+                            runCatching {
+                                context.startActivity(Intent.createChooser(sendIntent, "Export CSV results"))
+                            }.onFailure {
+                                onNotify("No app available to share CSV results.")
+                            }
                         },
                         modifier = Modifier
                             .height(48.dp)
@@ -620,6 +637,28 @@ private fun DomainScrapeRowCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error
                 )
+            }
+
+            if (row.detectedIssues.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Detected Store Issues (${row.detectedIssues.size})",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        row.detectedIssues.take(3).forEach { issue ->
+                            StatusPill(
+                                text = issue,
+                                containerColor = AmberContainerLight,
+                                contentColor = AmberOnContainerLight
+                            )
+                        }
+                    }
+                }
             }
 
             Row(

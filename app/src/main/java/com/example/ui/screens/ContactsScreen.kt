@@ -49,6 +49,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,6 +87,8 @@ fun ContactsScreen(
     onDeleteList: (String) -> Unit,
     onOpenImportCsv: () -> Unit,
     onOpenEmailScraper: () -> Unit = {},
+    initialSearchQuery: String = "",
+    onConsumeInitialSearchQuery: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -93,6 +96,15 @@ fun ContactsScreen(
     var selectedStatusFilter by remember { mutableStateOf<ContactStatus?>(null) }
     var selectedListFilterId by remember { mutableStateOf<String?>(null) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    LaunchedEffect(initialSearchQuery) {
+        if (initialSearchQuery.isNotBlank()) {
+            searchQuery = initialSearchQuery
+            selectedStatusFilter = null
+            selectedListFilterId = null
+            onConsumeInitialSearchQuery()
+        }
+    }
 
     var editingContact by remember { mutableStateOf<Contact?>(null) }
     var showContactDialog by remember { mutableStateOf(false) }
@@ -225,7 +237,15 @@ fun ContactsScreen(
                                         putExtra(Intent.EXTRA_SUBJECT, "EmailScoutier Contacts Export")
                                         putExtra(Intent.EXTRA_TEXT, csv)
                                     }
-                                    context.startActivity(Intent.createChooser(intent, "Export contacts CSV"))
+                                    runCatching {
+                                        context.startActivity(Intent.createChooser(intent, "Export contacts CSV"))
+                                    }.onFailure {
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "No app available to share contacts CSV.",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
                                 },
                                 modifier = Modifier
                                     .height(48.dp)
@@ -583,9 +603,9 @@ private fun ContactEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (!errorMsg.isNullOrBlank()) {
+                errorMsg?.takeIf { it.isNotBlank() }?.let { err ->
                     Text(
-                        text = errorMsg!!,
+                        text = err,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error
                     )

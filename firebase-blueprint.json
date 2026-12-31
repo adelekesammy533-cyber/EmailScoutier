@@ -16,6 +16,21 @@
         "notifyGmailAuth": { "type": "boolean" },
         "unsubscribeFooterEnabled": { "type": "boolean" },
         "unsubscribeFooterText": { "type": "string" },
+        "profileCompleted": { "type": "boolean" },
+        "phoneNumber": { "type": "string" },
+        "country": { "type": "string" },
+        "city": { "type": "string" },
+        "businessRole": { "type": "string" },
+        "website": { "type": "string" },
+        "avatarType": { "type": "string", "enum": ["PHOTO", "PRESET", "INITIALS"] },
+        "avatarValue": { "type": "string" },
+        "avatarUpdatedAtMs": { "type": "integer" },
+        "verificationGateEnforced": { "type": "boolean" },
+        "emailVerified": { "type": "boolean" },
+        "emailVerifiedAtMs": { "type": "integer" },
+        "phoneVerified": { "type": "boolean" },
+        "phoneVerifiedNumber": { "type": "string" },
+        "phoneVerifiedAtMs": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Must be FieldValue.serverTimestamp()." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Must be FieldValue.serverTimestamp()." }
       },
@@ -36,6 +51,7 @@
         "tokenExpiryEpochMs": { "type": "integer" },
         "status": { "type": "string", "enum": ["CONNECTED", "TOKEN_EXPIRED", "ERROR", "DISCONNECTED"] },
         "defaultAccount": { "type": "boolean" },
+        "hasModifyScope": { "type": "boolean", "description": "True when user granted https://www.googleapis.com/auth/gmail.modify." },
         "dailySentCount": { "type": "integer" },
         "dailyLimit": { "type": "integer" },
         "totalSentCount": { "type": "integer" },
@@ -145,6 +161,88 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "type", "title", "message", "read", "createdAt"]
+    },
+    "PremiumEntitlement": {
+      "title": "PremiumEntitlement",
+      "description": "User premium tier entitlement granted via atomic code redemption.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "tier": { "type": "string" },
+        "active": { "type": "boolean" },
+        "redeemedCodeHash": { "type": "string" },
+        "expiresAtEpochMs": { "type": "integer" },
+        "redeemedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "tier", "active", "redeemedCodeHash", "redeemedAt", "updatedAt"]
+    },
+    "RedeemCode": {
+      "title": "RedeemCode",
+      "description": "Admin-managed SHA-256 hashed premium redeem code document.",
+      "type": "object",
+      "properties": {
+        "active": { "type": "boolean" },
+        "tier": { "type": "string" },
+        "maxUses": { "type": "integer" },
+        "usedCount": { "type": "integer" },
+        "expiresAtEpochMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["active", "tier", "maxUses", "usedCount"]
+    },
+    "AssistantConfig": {
+      "title": "AssistantConfig",
+      "description": "Global Customer Assistant FAQ, hours, and greeting settings managed by admins.",
+      "type": "object",
+      "properties": {
+        "assistantName": { "type": "string" },
+        "greeting": { "type": "string" },
+        "supportEmail": { "type": "string" },
+        "supportHours": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "faqs": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["assistantName", "greeting", "supportEmail", "supportHours", "enabled", "faqs", "updatedAt"]
+    },
+    "SupportMessage": {
+      "title": "SupportMessage",
+      "description": "Customer support ticket and admin reply thread.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "category": { "type": "string", "enum": ["GENERAL", "GMAIL_SYNC", "REDEEM_PREMIUM", "TECHNICAL"] },
+        "subject": { "type": "string" },
+        "message": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "IN_PROGRESS", "REPLIED", "RESOLVED"] },
+        "adminReply": { "type": "string" },
+        "repliedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "userName", "userEmail", "category", "subject", "message", "status", "adminReply", "createdAt", "updatedAt"]
+    },
+    "AdminRequest": {
+      "title": "AdminRequest",
+      "description": "User request submitted to admins for premium/account assistance or features.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "requestType": { "type": "string", "enum": ["PREMIUM_HELP", "ACCOUNT_HELP", "FEATURE_REQUEST", "OTHER"] },
+        "title": { "type": "string" },
+        "details": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "IN_REVIEW", "APPROVED", "REJECTED", "COMPLETED"] },
+        "adminNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "userName", "userEmail", "requestType", "title", "details", "status", "adminNote", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -175,6 +273,29 @@
     "/users/{userId}/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/AppNotification" },
       "description": "Real-time workspace activity and campaign notifications."
+    },
+    "/users/{userId}/entitlements/{entitlementId}": {
+      "schema": { "$ref": "#/entities/PremiumEntitlement" },
+      "description": "Premium entitlement unlocked by atomic code redemption."
+    },
+    "/redeemCodes/{codeHash}": {
+      "schema": { "$ref": "#/entities/RedeemCode" },
+      "description": "Hashed premium redeem codes managed by admins."
+    },
+    "/admins/{adminUid}": {
+      "description": "Admin UID registry (read self only; write via Console/Admin SDK)."
+    },
+    "/appSettings/assistant": {
+      "schema": { "$ref": "#/entities/AssistantConfig" },
+      "description": "Customer Assistant FAQs, hours, and greeting settings."
+    },
+    "/supportMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/SupportMessage" },
+      "description": "Customer support tickets and admin replies."
+    },
+    "/adminRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/AdminRequest" },
+      "description": "Admin action/help requests submitted by users."
     }
   }
 }

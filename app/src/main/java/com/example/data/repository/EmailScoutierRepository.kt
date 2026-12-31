@@ -2,7 +2,11 @@ package com.example.data.repository
 
 import android.content.Context
 import com.example.R
+import com.example.data.model.AdminRequest
+import com.example.data.model.AdminRequestStatus
+import com.example.data.model.AdminRequestType
 import com.example.data.model.AppNotification
+import com.example.data.model.AssistantConfig
 import com.example.data.model.Campaign
 import com.example.data.model.CampaignLog
 import com.example.data.model.CampaignLogStatus
@@ -14,9 +18,17 @@ import com.example.data.model.ContactStatus
 import com.example.data.model.GmailAccount
 import com.example.data.model.GmailAccountStatus
 import com.example.data.model.NotificationType
+import com.example.data.model.PremiumEntitlement
+import com.example.data.model.SupportMessage
+import com.example.data.model.SupportMessageCategory
+import com.example.data.model.SupportMessageStatus
+import com.example.data.model.SupportValidation
 import com.example.data.model.UserSettings
 import com.example.data.remote.OperationType
 import com.example.data.remote.handleFirestoreError
+import com.example.worker.RedeemCodeManager
+import com.example.worker.RedeemCodeOutcome
+import com.example.worker.RedeemValidationResult
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -144,6 +156,33 @@ class EmailScoutierRepository(
         )
     }
 
+    suspend fun fetchSubmittedCampaignLogs(
+        userId: String,
+        campaigns: List<Campaign>,
+        maxCampaigns: Int = 25,
+        perCampaignLimit: Long = 100L
+    ): List<CampaignLog> {
+        if (userId.isBlank() || campaigns.isEmpty()) return emptyList()
+        val results = mutableListOf<CampaignLog>()
+        campaigns.take(maxCampaigns).forEach { campaign ->
+            if (campaign.id.isBlank()) return@forEach
+            val snap = runCatching {
+                userDoc(userId)
+                    .collection("campaigns")
+                    .document(campaign.id)
+                    .collection("logs")
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+                    .limit(perCampaignLimit)
+                    .get()
+                    .await()
+            }.getOrNull() ?: return@forEach
+            val logs = snap.toObjects(CampaignLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .filter { it.logStatus == CampaignLogStatus.SUBMITTED }
+            results.addAll(logs)
+        }
+        return results.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+    }
+
     fun observeNotifications(userId: String): Flow<List<AppNotification>> = flow {
         require(userId.isNotBlank()) { "User ID must not be blank" }
         val path = "users/$userId/notifications"
@@ -184,6 +223,12 @@ class EmailScoutierRepository(
                     "notifyGmailAuth" to true,
                     "unsubscribeFooterEnabled" to true,
                     "unsubscribeFooterText" to "If you prefer not to receive future emails, simply reply with UNSUBSCRIBE.",
+                    "verificationGateEnforced" to true,
+                    "emailVerified" to (auth.currentUser?.isEmailVerified == true),
+                    "emailVerifiedAtMs" to if (auth.currentUser?.isEmailVerified == true) System.currentTimeMillis() else 0L,
+                    "phoneVerified" to !auth.currentUser?.phoneNumber.isNullOrBlank(),
+                    "phoneVerifiedNumber" to auth.currentUser?.phoneNumber.orEmpty(),
+                    "phoneVerifiedAtMs" to if (!auth.currentUser?.phoneNumber.isNullOrBlank()) System.currentTimeMillis() else 0L,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -227,6 +272,171 @@ class EmailScoutierRepository(
         }
     }
 
+    suspend fun saveUserProfile(
+        form: com.example.profile.UserProfileForm,
+        fallbackEmail: String
+    ): Result<Unit> {
+        var docPath = "users/unauthenticated"
+        return try {
+            val uid = requireUserId()
+            val docRef = userDoc(uid)
+            docPath = docRef.path
+            val snap = docRef.get().await()
+            val cleanName = form.fullName.trim().take(120)
+            val cleanPhone = form.phoneNumber.trim().take(40)
+            val cleanCountry = form.country.trim().take(80)
+            val cleanCity = form.city.trim().take(80)
+            val cleanRole = form.businessRole.trim().take(120)
+            val cleanWebsite = com.example.profile.ProfileValidator.normalizeWebsite(form.website).take(240)
+            val cleanAvatarType = form.avatarType.trim().uppercase()
+            val cleanAvatarValue = form.avatarValue.trim().take(80_000)
+            val nowMs = System.currentTimeMillis()
+
+            if (!snap.exists()) {
+                val authPhone = auth.currentUser?.phoneNumber.orEmpty()
+                val matchesAuthPhone = authPhone.isNotBlank() &&
+                    com.example.auth.VerificationSupport.combineToE164("", authPhone) ==
+                    com.example.auth.VerificationSupport.combineToE164("", cleanPhone)
+                val payload = mapOf(
+                    "userId" to uid,
+                    "displayName" to cleanName,
+                    "email" to (auth.currentUser?.email ?: fallbackEmail).trim().take(254),
+                    "dailySendQuota" to 200L,
+                    "defaultSendIntervalSec" to 15L,
+                    "notifyCampaignStart" to true,
+                    "notifyCampaignComplete" to true,
+                    "notifyCampaignError" to true,
+                    "notifyGmailAuth" to true,
+                    "unsubscribeFooterEnabled" to true,
+                    "unsubscribeFooterText" to "If you prefer not to receive future emails, simply reply with UNSUBSCRIBE.",
+                    "profileCompleted" to true,
+                    "phoneNumber" to cleanPhone,
+                    "country" to cleanCountry,
+                    "city" to cleanCity,
+                    "businessRole" to cleanRole,
+                    "website" to cleanWebsite,
+                    "avatarType" to cleanAvatarType,
+                    "avatarValue" to cleanAvatarValue,
+                    "avatarUpdatedAtMs" to nowMs,
+                    "verificationGateEnforced" to true,
+                    "emailVerified" to (auth.currentUser?.isEmailVerified == true),
+                    "emailVerifiedAtMs" to if (auth.currentUser?.isEmailVerified == true) nowMs else 0L,
+                    "phoneVerified" to matchesAuthPhone,
+                    "phoneVerifiedNumber" to if (matchesAuthPhone) authPhone else "",
+                    "phoneVerifiedAtMs" to if (matchesAuthPhone) nowMs else 0L,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(payload).await()
+            } else {
+                val prevVerifiedNumber = snap.getString("phoneVerifiedNumber").orEmpty()
+                val prevNormalized = com.example.auth.VerificationSupport.combineToE164("", prevVerifiedNumber)
+                val newNormalized = com.example.auth.VerificationSupport.combineToE164("", cleanPhone)
+                val wasProfileCompleted = snap.getBoolean("profileCompleted") == true
+                val prevGateEnforced = snap.getBoolean("verificationGateEnforced") == true
+                val phoneChanged = prevNormalized.isNotBlank() && newNormalized != prevNormalized
+                val payload = mutableMapOf<String, Any>(
+                    "displayName" to cleanName,
+                    "profileCompleted" to true,
+                    "phoneNumber" to cleanPhone,
+                    "country" to cleanCountry,
+                    "city" to cleanCity,
+                    "businessRole" to cleanRole,
+                    "website" to cleanWebsite,
+                    "avatarType" to cleanAvatarType,
+                    "avatarValue" to cleanAvatarValue,
+                    "avatarUpdatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                // Enforce verification gate for incomplete accounts; preserve grandfathered legacy users
+                if (!wasProfileCompleted || prevGateEnforced) {
+                    payload["verificationGateEnforced"] = true
+                }
+                if (phoneChanged) {
+                    payload["phoneVerified"] = false
+                    payload["phoneVerifiedNumber"] = ""
+                    payload["phoneVerifiedAtMs"] = 0L
+                }
+                docRef.update(payload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recordEmailVerified(): Result<Unit> {
+        var docPath = "users/unauthenticated"
+        return try {
+            val uid = requireUserId()
+            val docRef = userDoc(uid)
+            docPath = docRef.path
+            val payload = mapOf(
+                "emailVerified" to true,
+                "emailVerifiedAtMs" to System.currentTimeMillis(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            docRef.update(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recordPhoneVerified(e164Phone: String): Result<Unit> {
+        var docPath = "users/unauthenticated"
+        return try {
+            val uid = requireUserId()
+            val docRef = userDoc(uid)
+            docPath = docRef.path
+            val clean = e164Phone.trim().take(40)
+            val payload = mapOf(
+                "phoneNumber" to clean,
+                "phoneVerified" to true,
+                "phoneVerifiedNumber" to clean,
+                "phoneVerifiedAtMs" to System.currentTimeMillis(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            docRef.update(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updatePhoneNumberOnly(e164Phone: String): Result<Unit> {
+        var docPath = "users/unauthenticated"
+        return try {
+            val uid = requireUserId()
+            val docRef = userDoc(uid)
+            docPath = docRef.path
+            val clean = e164Phone.trim().take(40)
+            val payload = mapOf(
+                "phoneNumber" to clean,
+                "phoneVerified" to false,
+                "phoneVerifiedNumber" to "",
+                "phoneVerifiedAtMs" to 0L,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            docRef.update(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     // endregion
 
     // region Gmail Accounts
@@ -240,6 +450,7 @@ class EmailScoutierRepository(
         encryptedRefreshToken: String = "",
         tokenExpiryEpochMs: Long = 0L,
         dailyLimit: Long = 200L,
+        hasModifyScope: Boolean = false,
         rejectIfAlreadyConnected: Boolean = false
     ): Result<String> {
         var docPath = "users/unauthenticated/gmail_accounts"
@@ -287,6 +498,7 @@ class EmailScoutierRepository(
                     "encryptedRefreshToken" to encryptedRefreshToken.take(4096),
                     "tokenExpiryEpochMs" to tokenExpiryEpochMs.coerceAtLeast(0L),
                     "status" to GmailAccountStatus.CONNECTED.name,
+                    "hasModifyScope" to hasModifyScope,
                     "dailyLimit" to dailyLimit.coerceIn(1L, 5000L),
                     "lastError" to null,
                     "lastVerifiedAt" to FieldValue.serverTimestamp(),
@@ -310,6 +522,7 @@ class EmailScoutierRepository(
                     "tokenExpiryEpochMs" to tokenExpiryEpochMs.coerceAtLeast(0L),
                     "status" to GmailAccountStatus.CONNECTED.name,
                     "defaultAccount" to shouldBeDefault,
+                    "hasModifyScope" to hasModifyScope,
                     "dailySentCount" to 0L,
                     "dailyLimit" to dailyLimit.coerceIn(1L, 5000L),
                     "totalSentCount" to 0L,
@@ -412,7 +625,8 @@ class EmailScoutierRepository(
         tokenExpiryEpochMs: Long? = null,
         displayName: String? = null,
         googleAccountId: String? = null,
-        photoUrl: String? = null
+        photoUrl: String? = null,
+        hasModifyScope: Boolean? = null
     ): Result<Unit> {
         var docPath = "users/unauthenticated/gmail_accounts/$accountId"
         return try {
@@ -449,6 +663,9 @@ class EmailScoutierRepository(
             }
             if (!photoUrl.isNullOrBlank()) {
                 updates["photoUrl"] = photoUrl.trim().take(1000)
+            }
+            if (hasModifyScope != null) {
+                updates["hasModifyScope"] = hasModifyScope
             }
             docRef.update(updates).await()
             Result.success(Unit)
@@ -932,6 +1149,59 @@ class EmailScoutierRepository(
         return snap.documents.mapNotNull { it.getString("contactId") }.toSet()
     }
 
+    /**
+     * Removes only FAILED log entries for [campaignId] and adjusts counters so a subsequent
+     * worker run retries only failed stores without double-sending to SUBMITTED or SKIPPED ones.
+     */
+    suspend fun retryFailedCampaignLogs(userId: String, campaignId: String): Result<Int> {
+        var docPath = "users/$userId/campaigns/$campaignId/logs"
+        return try {
+            val campRef = userDoc(userId).collection("campaigns").document(campaignId)
+            val failedSnap = campRef.collection("logs")
+                .whereEqualTo("status", CampaignLogStatus.FAILED.name)
+                .get()
+                .await()
+            val failedDocs = failedSnap.documents
+            if (failedDocs.isEmpty()) return Result.success(0)
+
+            failedDocs.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { doc -> batch.delete(doc.reference) }
+                batch.commit().await()
+            }
+            val removed = failedDocs.size.toLong()
+            val campSnap = campRef.get().await()
+            val curProcessed = campSnap.getLong("processedCount") ?: 0L
+            val curFailed = campSnap.getLong("failedCount") ?: 0L
+            docPath = campRef.path
+            campRef.update(
+                mapOf(
+                    "processedCount" to (curProcessed - removed).coerceAtLeast(0L),
+                    "failedCount" to (curFailed - removed).coerceAtLeast(0L),
+                    "lastError" to null,
+                    "status" to CampaignStatus.QUEUED.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(failedDocs.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getAllContactIdsByEmailOnce(userId: String): Map<String, String> {
+        val snap = userDoc(userId).collection("contacts").get().await()
+        return buildMap {
+            snap.documents.forEach { doc ->
+                val email = doc.getString("email")?.trim()?.lowercase().orEmpty()
+                if (email.isNotBlank()) put(email, doc.id)
+            }
+        }
+    }
+
     suspend fun recordCampaignSendResult(
         userId: String,
         campaignId: String,
@@ -1120,6 +1390,255 @@ class EmailScoutierRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // endregion
+
+    // region Premium Entitlements & Redeem Codes
+
+    fun observePremiumEntitlement(userId: String): Flow<PremiumEntitlement?> = flow {
+        require(userId.isNotBlank()) { "User ID must not be blank" }
+        val path = "users/$userId/entitlements/premium"
+        emitAll(
+            userDoc(userId).collection("entitlements").document("premium")
+                .snapshots()
+                .map { snap ->
+                    if (snap.exists()) {
+                        snap.toObject(PremiumEntitlement::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    } else null
+                }
+                .logFirestoreErrors(userId, OperationType.GET, path)
+        )
+    }
+
+    suspend fun redeemPremiumCode(rawCode: String): RedeemCodeOutcome {
+        val uid = auth.currentUser?.uid
+            ?: return RedeemCodeOutcome.Failure(null, "Please sign in before redeeming a code.")
+        if (!RedeemCodeManager.isValidInputFormat(rawCode)) {
+            return RedeemCodeOutcome.Failure(
+                null,
+                "Enter a valid code (6–64 letters, numbers, dashes, or underscores)."
+            )
+        }
+        val codeHash = RedeemCodeManager.hashCode(rawCode)
+        val codeRef = db.collection("redeemCodes").document(codeHash)
+        val redemptionRef = codeRef.collection("redemptions").document(uid)
+        val entitlementRef = userDoc(uid).collection("entitlements").document("premium")
+
+        return try {
+            db.runTransaction { tx ->
+                val codeSnap = tx.get(codeRef)
+                val redemptionSnap = tx.get(redemptionRef)
+                val active = codeSnap.getBoolean("active") ?: false
+                val usedCount = codeSnap.getLong("usedCount") ?: 0L
+                val maxUses = codeSnap.getLong("maxUses") ?: 0L
+                val expiresAtEpochMs = when (val rawExp = codeSnap.get("expiresAtEpochMs")) {
+                    is Number -> rawExp.toLong()
+                    is com.google.firebase.Timestamp -> rawExp.toDate().time
+                    else -> null
+                }
+                val tier = codeSnap.getString("tier")?.trim()?.take(40)?.ifBlank { "PRO" } ?: "PRO"
+
+                val status = RedeemCodeManager.validateCodeState(
+                    exists = codeSnap.exists(),
+                    active = active,
+                    usedCount = usedCount,
+                    maxUses = maxUses,
+                    expiresAtEpochMs = expiresAtEpochMs,
+                    alreadyRedeemed = redemptionSnap.exists()
+                )
+                if (!status.isSuccess) {
+                    return@runTransaction RedeemCodeOutcome.Failure(
+                        reason = status,
+                        message = RedeemCodeManager.messageFor(status)
+                    )
+                }
+
+                tx.update(
+                    codeRef,
+                    mapOf(
+                        "usedCount" to (usedCount + 1L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                tx.set(
+                    redemptionRef,
+                    mapOf(
+                        "userId" to uid,
+                        "redeemedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                val entitlementPayload = buildMap<String, Any?> {
+                    put("userId", uid)
+                    put("tier", tier)
+                    put("active", true)
+                    put("redeemedCodeHash", codeHash)
+                    put("expiresAtEpochMs", expiresAtEpochMs ?: 0L)
+                    put("redeemedAt", FieldValue.serverTimestamp())
+                    put("updatedAt", FieldValue.serverTimestamp())
+                }
+                tx.set(entitlementRef, entitlementPayload)
+                RedeemCodeOutcome.Success(tier = tier, expiresAtEpochMs = expiresAtEpochMs)
+            }.await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseFirestoreException) {
+            handleFirestoreError(e, OperationType.WRITE, codeRef.path)
+            val friendly = when (e.code) {
+                FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                    "Unable to redeem this code. It may be inactive, expired, already used, or your account lacks permission."
+                FirebaseFirestoreException.Code.NOT_FOUND ->
+                    RedeemCodeManager.messageFor(RedeemValidationResult.NOT_FOUND)
+                FirebaseFirestoreException.Code.UNAVAILABLE ->
+                    "Network unavailable. Check your connection and try again."
+                else -> e.localizedMessage ?: "Failed to redeem code. Please try again."
+            }
+            RedeemCodeOutcome.Failure(null, friendly)
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, codeRef.path)
+            RedeemCodeOutcome.Failure(null, e.localizedMessage ?: "Failed to redeem code. Please try again.")
+        }
+    }
+
+    // endregion
+
+    // region Customer Assistant, Support Messages & Admin Requests
+
+    fun observeAssistantConfig(userId: String): Flow<AssistantConfig> = flow {
+        require(userId.isNotBlank()) { "User ID must not be blank" }
+        val docRef = db.collection("appSettings").document("assistant")
+        emitAll(
+            docRef.snapshots()
+                .map { snap ->
+                    if (snap.exists()) {
+                        val parsed = snap.toObject(
+                            AssistantConfig::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                        SupportValidation.resolveEffectiveConfig(parsed)
+                    } else {
+                        AssistantConfig.DEFAULT
+                    }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == userId) {
+                        handleFirestoreError(exceptionToLog, OperationType.GET, "appSettings/assistant")
+                    }
+                    // Gracefully fall back to bundled FAQs/greeting when rules or doc aren't deployed yet
+                    emit(AssistantConfig.DEFAULT)
+                }
+        )
+    }
+
+    fun observeUserSupportMessages(userId: String): Flow<List<SupportMessage>> = flow {
+        require(userId.isNotBlank()) { "User ID must not be blank" }
+        val path = "supportMessages"
+        emitAll(
+            db.collection(path)
+                .whereEqualTo("userId", userId)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(SupportMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                }
+                .logFirestoreErrors(userId, OperationType.LIST, path)
+        )
+    }
+
+    suspend fun createSupportMessage(
+        userName: String,
+        userEmail: String,
+        category: SupportMessageCategory,
+        subject: String,
+        message: String
+    ): Result<String> {
+        val uid = requireUserId()
+        val cleanSubject = subject.trim()
+        val cleanMessage = message.trim()
+        val validationError = SupportValidation.validateSupportMessage(cleanSubject, cleanMessage)
+        if (validationError != null) {
+            return Result.failure(IllegalArgumentException(validationError))
+        }
+        val docRef = db.collection("supportMessages").document()
+        return try {
+            val payload = mapOf(
+                "userId" to uid,
+                "userName" to userName.trim().take(120),
+                "userEmail" to userEmail.trim().take(254),
+                "category" to category.name,
+                "subject" to cleanSubject,
+                "message" to cleanMessage,
+                "status" to SupportMessageStatus.OPEN.name,
+                "adminReply" to "",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            docRef.set(payload).await()
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeUserAdminRequests(userId: String): Flow<List<AdminRequest>> = flow {
+        require(userId.isNotBlank()) { "User ID must not be blank" }
+        val path = "adminRequests"
+        emitAll(
+            db.collection(path)
+                .whereEqualTo("userId", userId)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(AdminRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                }
+                .logFirestoreErrors(userId, OperationType.LIST, path)
+        )
+    }
+
+    suspend fun createAdminRequest(
+        userName: String,
+        userEmail: String,
+        requestType: AdminRequestType,
+        title: String,
+        details: String
+    ): Result<String> {
+        val uid = requireUserId()
+        val cleanTitle = title.trim()
+        val cleanDetails = details.trim()
+        val validationError = SupportValidation.validateAdminRequest(cleanTitle, cleanDetails)
+        if (validationError != null) {
+            return Result.failure(IllegalArgumentException(validationError))
+        }
+        val docRef = db.collection("adminRequests").document()
+        return try {
+            val payload = mapOf(
+                "userId" to uid,
+                "userName" to userName.trim().take(120),
+                "userEmail" to userEmail.trim().take(254),
+                "requestType" to requestType.name,
+                "title" to cleanTitle,
+                "details" to cleanDetails,
+                "status" to AdminRequestStatus.PENDING.name,
+                "adminNote" to "",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            docRef.set(payload).await()
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docRef.path)
             Result.failure(e)
         }
     }

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -85,6 +86,9 @@ import com.example.data.auth.signUpWithEmail
 import com.example.data.local.DashboardHistoryPrefs
 import com.example.ui.components.ErrorBannerCard
 import com.example.ui.components.SaaSCard
+import com.example.ui.components.blueHeaderGradientBrush
+import com.example.ui.theme.EmeraldContainerLight
+import com.example.ui.theme.EmeraldOnContainerLight
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.LocalIsDarkTheme
 import kotlinx.coroutines.flow.first
@@ -137,22 +141,7 @@ fun AuthScreen(
         return
     }
 
-    val backgroundBrush = if (isDark) {
-        Brush.verticalGradient(
-            colors = listOf(
-                Color(0xFF0A1225),
-                MaterialTheme.colorScheme.background,
-                MaterialTheme.colorScheme.background
-            )
-        )
-    } else {
-        Brush.verticalGradient(
-            colors = listOf(
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
-                MaterialTheme.colorScheme.background
-            )
-        )
-    }
+    val headerBrush = remember(isDark) { blueHeaderGradientBrush(isDark) }
 
     val validateAndSubmit: () -> Unit = {
         errorMessage = null
@@ -202,7 +191,7 @@ fun AuthScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(backgroundBrush)
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding(),
         contentAlignment = Alignment.Center
@@ -215,29 +204,49 @@ fun AuthScreen(
                 .padding(horizontal = 20.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Brand Header
-            Image(
-                painter = painterResource(id = R.drawable.img_app_icon_emblem),
-                contentDescription = "EmailScoutier brand emblem",
+            // Tasteful blue gradient brand header banner
+            Box(
                 modifier = Modifier
-                    .size(64.dp)
-                    .clip(RoundedCornerShape(18.dp)),
-                contentScale = ContentScale.Crop
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(
-                text = "EmailScoutier",
-                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "Prospecting & Gmail Outreach Workspace",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(headerBrush)
+                    .padding(horizontal = 20.dp, vertical = 22.dp)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = Color.White.copy(alpha = 0.14f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.32f))
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_app_icon_emblem),
+                            contentDescription = "EmailScoutier brand emblem",
+                            modifier = Modifier
+                                .padding(4.dp)
+                                .size(58.dp)
+                                .clip(RoundedCornerShape(14.dp)),
+                            contentScale = ContentScale.Crop
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "EmailScoutier",
+                        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Prospecting & Gmail Outreach Workspace",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.88f)
+                    )
+                }
+            }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
             // Main Auth Card
             SaaSCard(modifier = Modifier.fillMaxWidth()) {
@@ -248,7 +257,7 @@ fun AuthScreen(
                     // Segmented Log In / Sign Up Switch
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -307,14 +316,16 @@ fun AuthScreen(
                         }
                     }
 
-                    if (!errorMessage.isNullOrBlank()) {
-                        ErrorBannerCard(message = errorMessage!!)
+                    errorMessage?.takeIf { it.isNotBlank() }?.let { errMsg ->
+                        ErrorBannerCard(message = errMsg)
                     }
 
-                    if (!infoMessage.isNullOrBlank()) {
+                    infoMessage?.takeIf { it.isNotBlank() }?.let { okMsg ->
+                        val okBg = if (isDark) MaterialTheme.colorScheme.tertiaryContainer else EmeraldContainerLight
+                        val okFg = if (isDark) MaterialTheme.colorScheme.onTertiaryContainer else EmeraldOnContainerLight
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = EmeraldSuccess.copy(alpha = 0.14f),
+                            color = okBg,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -324,14 +335,14 @@ fun AuthScreen(
                                 Icon(
                                     Icons.Outlined.CheckCircleOutline,
                                     contentDescription = "Success",
-                                    tint = EmeraldSuccess,
+                                    tint = if (isDark) okFg else EmeraldSuccess,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = infoMessage!!,
+                                    text = okMsg,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = okFg
                                 )
                             }
                         }
@@ -399,6 +410,9 @@ fun AuthScreen(
                             keyboardType = KeyboardType.Password,
                             imeAction = if (authMode == AuthMode.SIGN_UP) ImeAction.Next else ImeAction.Done
                         ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { if (authMode == AuthMode.LOGIN && !isLoading && !isGoogleLoading) validateAndSubmit() }
+                        ),
                         enabled = !isLoading && !isGoogleLoading,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -429,6 +443,9 @@ fun AuthScreen(
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Password,
                                 imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = { if (!isLoading && !isGoogleLoading) validateAndSubmit() }
                             ),
                             enabled = !isLoading && !isGoogleLoading,
                             modifier = Modifier
@@ -562,6 +579,15 @@ fun AuthScreen(
                             Spacer(modifier = Modifier.width(10.dp))
                             Text("Connecting Google...")
                         } else {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_google_g),
+                                contentDescription = "Google logo",
+                                tint = Color.Unspecified,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .testTag("google_g_icon")
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
                             Text(
                                 text = "Continue with Google",
                                 style = MaterialTheme.typography.labelLarge
@@ -780,7 +806,7 @@ private fun AuthHighlightRow(
             modifier = Modifier
                 .size(30.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)),
+                .background(MaterialTheme.colorScheme.primaryContainer),
             contentAlignment = Alignment.Center
         ) {
             Icon(

@@ -22,6 +22,7 @@ import com.example.data.model.ContactStatus
 import com.example.data.model.GmailAccount
 import com.example.data.model.GmailAccountStatus
 import com.example.data.model.NotificationType
+import com.example.data.model.PremiumEntitlement
 import com.example.data.model.UiState
 import com.example.data.model.UserSettings
 import com.example.data.remote.GmailApiClient
@@ -34,6 +35,7 @@ import com.example.scraper.BulkEmailScraper
 import com.example.scraper.DomainScrapeRow
 import com.example.scraper.DomainScrapeStatus
 import com.example.worker.CampaignWorkScheduler
+import com.example.worker.RedeemCodeOutcome
 import com.example.worker.StorePersonalizer
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -96,8 +98,8 @@ data class BulkScraperUiState(
 class EmailScoutierViewModel(
     private val repository: EmailScoutierRepository,
     private val currentUserId: String,
-    userDisplayName: String,
-    userEmail: String
+    private val userDisplayName: String,
+    private val userEmail: String
 ) : ViewModel() {
 
     private fun <T> Flow<T>.asUiState(label: String): StateFlow<UiState<T>> =
@@ -135,6 +137,18 @@ class EmailScoutierViewModel(
     val notificationsState: StateFlow<UiState<List<AppNotification>>> =
         repository.observeNotifications(currentUserId).asUiState("notifications")
 
+    val premiumEntitlementState: StateFlow<UiState<PremiumEntitlement?>> =
+        repository.observePremiumEntitlement(currentUserId).asUiState("premium status")
+
+    val assistantConfigState: StateFlow<UiState<com.example.data.model.AssistantConfig>> =
+        repository.observeAssistantConfig(currentUserId).asUiState("customer assistant")
+
+    val supportMessagesState: StateFlow<UiState<List<com.example.data.model.SupportMessage>>> =
+        repository.observeUserSupportMessages(currentUserId).asUiState("support messages")
+
+    val adminRequestsState: StateFlow<UiState<List<com.example.data.model.AdminRequest>>> =
+        repository.observeUserAdminRequests(currentUserId).asUiState("admin requests")
+
     private val _selectedCampaignId = MutableStateFlow<String?>(null)
     @OptIn(ExperimentalCoroutinesApi::class)
     val selectedCampaignLogsState: StateFlow<UiState<List<CampaignLog>>> =
@@ -168,12 +182,60 @@ class EmailScoutierViewModel(
     private val _directEmailFeedback = MutableStateFlow<String?>(null)
     val directEmailFeedback: StateFlow<String?> = _directEmailFeedback.asStateFlow()
 
+    private val _isRedeemingCode = MutableStateFlow(false)
+    val isRedeemingCode: StateFlow<Boolean> = _isRedeemingCode.asStateFlow()
+
+    private val _redeemFeedback = MutableStateFlow<Pair<Boolean, String>?>(null)
+    val redeemFeedback: StateFlow<Pair<Boolean, String>?> = _redeemFeedback.asStateFlow()
+
     private val _csvWizard = MutableStateFlow(CsvWizardState())
     val csvWizard: StateFlow<CsvWizardState> = _csvWizard.asStateFlow()
+
+    private val _isSavingProfile = MutableStateFlow(false)
+    val isSavingProfile: StateFlow<Boolean> = _isSavingProfile.asStateFlow()
+
+    private val _profileSaveError = MutableStateFlow<String?>(null)
+    val profileSaveError: StateFlow<String?> = _profileSaveError.asStateFlow()
+
+    private val _isSubmittingSupport = MutableStateFlow(false)
+    val isSubmittingSupport: StateFlow<Boolean> = _isSubmittingSupport.asStateFlow()
+
+    private val _supportSubmitFeedback = MutableStateFlow<Pair<Boolean, String>?>(null)
+    val supportSubmitFeedback: StateFlow<Pair<Boolean, String>?> = _supportSubmitFeedback.asStateFlow()
+
+    private val _isSubmittingAdminRequest = MutableStateFlow(false)
+    val isSubmittingAdminRequest: StateFlow<Boolean> = _isSubmittingAdminRequest.asStateFlow()
+
+    private val _adminRequestSubmitFeedback = MutableStateFlow<Pair<Boolean, String>?>(null)
+    val adminRequestSubmitFeedback: StateFlow<Pair<Boolean, String>?> = _adminRequestSubmitFeedback.asStateFlow()
 
     init {
         viewModelScope.launch {
             repository.ensureUserSettingsInitialized(userDisplayName, userEmail)
+        }
+    }
+
+    fun recordEmailVerified(onComplete: () -> Unit = {}) {
+        viewModelScope.launch {
+            repository.recordEmailVerified()
+            onComplete()
+        }
+    }
+
+    fun recordPhoneVerified(e164Phone: String, onComplete: (Result<Unit>) -> Unit = {}) {
+        viewModelScope.launch {
+            val res = repository.recordPhoneVerified(e164Phone)
+            if (res.isSuccess) {
+                postToast("Phone number verified")
+            }
+            onComplete(res)
+        }
+    }
+
+    fun updatePhoneNumberForVerification(e164Phone: String, onComplete: (Result<Unit>) -> Unit = {}) {
+        viewModelScope.launch {
+            val res = repository.updatePhoneNumberOnly(e164Phone)
+            onComplete(res)
         }
     }
 
@@ -223,12 +285,13 @@ class EmailScoutierViewModel(
         val alreadyConnected = existing.firstOrNull {
             it.email.equals(clean, ignoreCase = true) && it.accountStatus == GmailAccountStatus.CONNECTED
         }
-        if (alreadyConnected != null) {
+        if (alreadyConnected != null && alreadyConnected.hasModifyScope) {
             _pendingRejectDuplicates.value = false
-            postToast("${alreadyConnected.email} is already connected.")
+            postToast("${alreadyConnected.email} is already connected with full scopes.")
             return
         }
-        connectGmailAccount(context, targetEmail = clean, rejectIfAlreadyConnected = true)
+        val rejectDupes = alreadyConnected == null
+        connectGmailAccount(context, targetEmail = clean, rejectIfAlreadyConnected = rejectDupes)
     }
 
     fun connectGmailAccount(
@@ -269,7 +332,8 @@ class EmailScoutierViewModel(
                         context = context,
                         expectedEmail = account.email,
                         encryptedPersistedToken = account.encryptedAccessToken,
-                        tokenExpiryEpochMs = account.tokenExpiryEpochMs
+                        tokenExpiryEpochMs = account.tokenExpiryEpochMs,
+                        knownHasModifyScope = account.hasModifyScope
                     )
                 ) {
                     is GmailAuthOutcome.Authorized -> {
@@ -282,9 +346,14 @@ class EmailScoutierViewModel(
                             tokenExpiryEpochMs = outcome.expiryEpochMs,
                             displayName = outcome.displayName,
                             googleAccountId = outcome.googleAccountId,
-                            photoUrl = outcome.photoUrl
+                            photoUrl = outcome.photoUrl,
+                            hasModifyScope = outcome.hasModifyScope
                         )
-                        postToast("Verified ${outcome.emailAddress} with Gmail API")
+                        if (outcome.hasModifyScope) {
+                            postToast("Verified ${outcome.emailAddress} with full Inbox Modify, Read & Send access.")
+                        } else {
+                            postToast("${outcome.emailAddress} verified without modify access — ${com.example.data.remote.GmailScopeSupport.MODIFY_SCOPE_DECLINED_MESSAGE}")
+                        }
                     }
                     is GmailAuthOutcome.ResolutionRequired -> {
                         _pendingGmailConsentIntent.value = outcome.pendingIntent
@@ -344,15 +413,26 @@ class EmailScoutierViewModel(
             encryptedRefreshToken = encRefresh,
             tokenExpiryEpochMs = outcome.expiryEpochMs,
             dailyLimit = quota,
+            hasModifyScope = outcome.hasModifyScope,
             rejectIfAlreadyConnected = rejectIfAlreadyConnected
         )
         if (res.isSuccess) {
             repository.createNotification(
                 NotificationType.ACCOUNT_ACTIVITY,
                 "Gmail Account Connected",
-                "Authorized ${outcome.emailAddress} for Gmail API outreach."
+                if (outcome.hasModifyScope) {
+                    "Authorized ${outcome.emailAddress} with Inbox Read, Send, and Modify permissions."
+                } else {
+                    "Authorized ${outcome.emailAddress} (Read & Send). Reconnect later to grant Modify access for Archive/Mark Read."
+                }
             )
-            postToast("Connected ${outcome.emailAddress}")
+            postToast(
+                if (outcome.hasModifyScope) {
+                    "Connected ${outcome.emailAddress}"
+                } else {
+                    "Connected ${outcome.emailAddress} — ${com.example.data.remote.GmailScopeSupport.MODIFY_SCOPE_DECLINED_MESSAGE}"
+                }
+            )
         } else {
             postToast(res.exceptionOrNull()?.localizedMessage ?: "Failed to save Gmail account")
         }
@@ -831,6 +911,142 @@ class EmailScoutierViewModel(
         }
     }
 
+    fun retryFailedCampaignContacts(context: Context, campaign: Campaign) {
+        viewModelScope.launch {
+            val assignedId = campaign.senderAccountId.ifBlank {
+                campaign.resolvedSenderAccountIds().firstOrNull().orEmpty()
+            }
+            val accounts = (gmailAccountsState.value as? UiState.Success)?.data.orEmpty()
+            val acct = accounts.firstOrNull { it.id == assignedId }
+            if (acct == null || acct.accountStatus != GmailAccountStatus.CONNECTED) {
+                postToast("${campaign.senderEmail.ifBlank { "Assigned Gmail sender" }} must be connected to retry failed sends.")
+                return@launch
+            }
+            if (acct.dailySentCount >= acct.dailyLimit) {
+                postToast("Daily sending limit (${acct.dailyLimit}) reached for ${acct.email}.")
+                return@launch
+            }
+            val res = repository.retryFailedCampaignLogs(currentUserId, campaign.id)
+            if (res.isSuccess) {
+                val count = res.getOrDefault(0)
+                if (count > 0) {
+                    CampaignWorkScheduler.enqueueCampaign(context, currentUserId, campaign.id, 0L)
+                    postToast("Retrying $count failed store(s) via ${acct.email}.")
+                } else {
+                    postToast("No failed deliveries found to retry.")
+                }
+            } else {
+                postToast(res.exceptionOrNull()?.localizedMessage ?: "Failed to queue retries")
+            }
+        }
+    }
+
+    fun launchSplitCampaigns(
+        context: Context,
+        request: com.example.ui.screens.SplitSendLaunchRequest,
+        onComplete: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val appContext = context.applicationContext
+            val prefs = DashboardHistoryPrefs(appContext)
+            var resolvedListId = request.listId
+            var resolvedListName = request.listName
+
+            // Persist any scraped stores that don't yet have Firestore contact IDs
+            val emailToId = mutableMapOf<String, String>()
+            val existingContacts = (contactsState.value as? UiState.Success)?.data.orEmpty()
+            existingContacts.forEach { c ->
+                if (c.id.isNotBlank()) emailToId[c.email.trim().lowercase()] = c.id
+            }
+
+            if (request.listId == "__SCRAPED__") {
+                val targetName = request.batchName.take(40).ifBlank { "Scraped Split Batch" }
+                val listRes = repository.createContactList(targetName, "Created for split campaign send")
+                if (listRes.isSuccess) {
+                    val createdList = listRes.getOrThrow()
+                    resolvedListId = createdList.id
+                    resolvedListName = createdList.name.ifBlank { targetName }
+                } else {
+                    resolvedListId = "ALL_ACTIVE"
+                    resolvedListName = "All Active Contacts"
+                }
+                val toInsert = request.allocations
+                    .flatMap { it.assignedContacts }
+                    .filter { it.id.isBlank() && it.email.trim().lowercase() !in emailToId }
+                    .map { c ->
+                        c.copy(
+                            listId = if (resolvedListId == "ALL_ACTIVE") "" else resolvedListId,
+                            listName = resolvedListName
+                        )
+                    }
+                if (toInsert.isNotEmpty()) {
+                    repository.batchImportContacts(
+                        contacts = toInsert,
+                        listId = if (resolvedListId == "ALL_ACTIVE") "" else resolvedListId,
+                        listName = resolvedListName
+                    )
+                }
+                val remoteMap = runCatching { repository.getAllContactIdsByEmailOnce(currentUserId) }.getOrDefault(emptyMap())
+                emailToId.putAll(remoteMap)
+            }
+
+            val batchId = "split_${System.currentTimeMillis()}"
+            val effectiveCta = request.ctaText.trim().ifBlank { StorePersonalizer.DEFAULT_CTA_TEXT }
+            val bodyWithCta = StorePersonalizer.appendCta(request.bodyTemplate, effectiveCta)
+            var createdCount = 0
+
+            request.allocations.forEach { alloc ->
+                val assignedIds = alloc.assignedContacts.mapNotNull { c ->
+                    c.id.takeIf { it.isNotBlank() } ?: emailToId[c.email.trim().lowercase()]
+                }.distinct()
+                if (assignedIds.isEmpty()) return@forEach
+
+                val senderLabel = alloc.account.email.substringBefore('@')
+                val camp = Campaign(
+                    name = "${request.batchName} · $senderLabel (${assignedIds.size})".take(120),
+                    subject = request.subject,
+                    bodyTemplate = bodyWithCta,
+                    listId = if (request.listId == "__SCRAPED__") "ALL_ACTIVE" else resolvedListId,
+                    listName = resolvedListName,
+                    senderAccountId = alloc.account.id,
+                    senderEmail = alloc.account.email,
+                    senderAccountIds = listOf(alloc.account.id),
+                    senderEmails = listOf(alloc.account.email),
+                    status = CampaignStatus.QUEUED.name,
+                    intervalSeconds = request.intervalSeconds,
+                    totalRecipients = assignedIds.size.toLong()
+                )
+                val res = repository.createCampaign(camp)
+                if (res.isSuccess) {
+                    val created = res.getOrThrow()
+                    prefs.saveCampaignCta(currentUserId, created.id, effectiveCta)
+                    prefs.saveCampaignSubjectB(currentUserId, created.id, request.subjectB)
+                    prefs.saveSplitAssignment(
+                        userId = currentUserId,
+                        campaignId = created.id,
+                        batchId = batchId,
+                        batchLabel = request.batchName,
+                        assignedContactIds = assignedIds
+                    )
+                    CampaignWorkScheduler.enqueueCampaign(appContext, currentUserId, created.id, 0L)
+                    createdCount++
+                }
+            }
+
+            onComplete()
+            if (createdCount > 0) {
+                repository.createNotification(
+                    NotificationType.CAMPAIGN_STARTED,
+                    "Split Campaign Queued",
+                    "\"${request.batchName}\" split across $createdCount Gmail sender(s)."
+                )
+                postToast("Queued split batch across $createdCount Gmail sender(s).")
+            } else {
+                postToast("Could not create split campaigns. Check your Gmail connections and contact list.")
+            }
+        }
+    }
+
     // endregion
 
     // region Notifications & Settings
@@ -870,6 +1086,101 @@ class EmailScoutierViewModel(
         viewModelScope.launch {
             val res = repository.updateUserSettings(settings)
             postToast(if (res.isSuccess) "Settings saved" else res.exceptionOrNull()?.localizedMessage ?: "Failed to save settings")
+        }
+    }
+
+    fun clearProfileSaveError() {
+        _profileSaveError.value = null
+    }
+
+    fun retryInitializeUserProfile() {
+        viewModelScope.launch {
+            repository.ensureUserSettingsInitialized(userDisplayName, userEmail)
+        }
+    }
+
+    fun saveUserProfile(
+        form: com.example.profile.UserProfileForm,
+        onSuccess: () -> Unit = {}
+    ) {
+        val validation = com.example.profile.ProfileValidator.validate(form)
+        if (!validation.isValid) {
+            _profileSaveError.value = validation.summaryMessage ?: "Please fill in all required profile fields."
+            return
+        }
+        if (_isSavingProfile.value) return
+        viewModelScope.launch {
+            _isSavingProfile.value = true
+            _profileSaveError.value = null
+            try {
+                val res = repository.saveUserProfile(form, userEmail)
+                if (res.isSuccess) {
+                    postToast("Profile saved")
+                    onSuccess()
+                } else {
+                    val err = res.exceptionOrNull()?.localizedMessage
+                        ?: "Could not save profile. Please check your connection and try again."
+                    _profileSaveError.value = err
+                    postToast(err)
+                }
+            } finally {
+                _isSavingProfile.value = false
+            }
+        }
+    }
+
+    suspend fun fetchAllSentCampaignLogs(): List<CampaignLog> {
+        val currentCampaigns = (campaignsState.value as? UiState.Success)?.data.orEmpty()
+        return repository.fetchSubmittedCampaignLogs(currentUserId, currentCampaigns)
+    }
+
+    fun clearRedeemFeedback() {
+        _redeemFeedback.value = null
+    }
+
+    fun clearLocalWorkspaceData(context: Context, onComplete: () -> Unit = {}) {
+        val appContext = context.applicationContext
+        clearScraperResults()
+        _bulkScraper.update { BulkScraperUiState() }
+        _csvWizard.value = CsvWizardState()
+        _selectedCampaignId.value = null
+        _directEmailFeedback.value = null
+        _redeemFeedback.value = null
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    appContext.cacheDir?.listFiles()?.forEach { child ->
+                        runCatching { child.deleteRecursively() }
+                    }
+                }
+                runCatching {
+                    DashboardHistoryPrefs(appContext).clearAllLocalData(currentUserId)
+                }
+            }
+            onComplete()
+            postToast("Local data and cache cleared. You are still signed in and cloud data is safe.")
+        }
+    }
+
+    fun redeemCode(rawCode: String) {
+        if (_isRedeemingCode.value) return
+        viewModelScope.launch {
+            _isRedeemingCode.value = true
+            _redeemFeedback.value = null
+            try {
+                when (val outcome = repository.redeemPremiumCode(rawCode)) {
+                    is RedeemCodeOutcome.Success -> {
+                        val msg = "Premium (${outcome.tier}) unlocked on your account."
+                        _redeemFeedback.value = true to msg
+                        postToast(msg)
+                    }
+                    is RedeemCodeOutcome.Failure -> {
+                        _redeemFeedback.value = false to outcome.message
+                    }
+                }
+            } finally {
+                _isRedeemingCode.value = false
+            }
         }
     }
 
@@ -1009,7 +1320,7 @@ class EmailScoutierViewModel(
         startChunkOffset: Int,
         totalChunks: Int
     ) {
-        val semaphore = Semaphore(4)
+        val semaphore = Semaphore(6)
         var finishedNormally = false
         try {
             val chunks = pendingRows.chunked(chunkSize)
@@ -1245,12 +1556,102 @@ class EmailScoutierViewModel(
         }
     }
 
+    // endregion
+
+    // region Customer Assistant & Admin Requests
+
+    fun submitSupportMessage(
+        category: com.example.data.model.SupportMessageCategory,
+        subject: String,
+        message: String,
+        onSubmitted: () -> Unit = {}
+    ) {
+        if (_isSubmittingSupport.value) return
+        val currentSettings = (settingsState.value as? UiState.Success)?.data
+        val effectiveName = currentSettings?.displayName?.ifBlank { userDisplayName } ?: userDisplayName
+        val effectiveEmail = currentSettings?.email?.ifBlank { userEmail } ?: userEmail
+        viewModelScope.launch {
+            _isSubmittingSupport.value = true
+            _supportSubmitFeedback.value = null
+            val res = repository.createSupportMessage(
+                userName = effectiveName,
+                userEmail = effectiveEmail,
+                category = category,
+                subject = subject,
+                message = message
+            )
+            _isSubmittingSupport.value = false
+            if (res.isSuccess) {
+                _supportSubmitFeedback.value = true to "Support message sent. Replies from the team will appear below."
+                postToast("Support message sent")
+                onSubmitted()
+            } else {
+                val err = res.exceptionOrNull()
+                val msg = if (err is com.google.firebase.firestore.FirebaseFirestoreException &&
+                    err.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED
+                ) {
+                    "Support messaging requires updated Firestore rules to be deployed first."
+                } else {
+                    err?.localizedMessage ?: "Could not send support message."
+                }
+                _supportSubmitFeedback.value = false to msg
+            }
+        }
+    }
+
+    fun submitAdminRequest(
+        requestType: com.example.data.model.AdminRequestType,
+        title: String,
+        details: String,
+        onSubmitted: () -> Unit = {}
+    ) {
+        if (_isSubmittingAdminRequest.value) return
+        val currentSettings = (settingsState.value as? UiState.Success)?.data
+        val effectiveName = currentSettings?.displayName?.ifBlank { userDisplayName } ?: userDisplayName
+        val effectiveEmail = currentSettings?.email?.ifBlank { userEmail } ?: userEmail
+        viewModelScope.launch {
+            _isSubmittingAdminRequest.value = true
+            _adminRequestSubmitFeedback.value = null
+            val res = repository.createAdminRequest(
+                userName = effectiveName,
+                userEmail = effectiveEmail,
+                requestType = requestType,
+                title = title,
+                details = details
+            )
+            _isSubmittingAdminRequest.value = false
+            if (res.isSuccess) {
+                _adminRequestSubmitFeedback.value = true to "Request submitted. Status updates and admin notes will appear below."
+                postToast("Admin request submitted")
+                onSubmitted()
+            } else {
+                val err = res.exceptionOrNull()
+                val msg = if (err is com.google.firebase.firestore.FirebaseFirestoreException &&
+                    err.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED
+                ) {
+                    "Admin requests require updated Firestore rules to be deployed first."
+                } else {
+                    err?.localizedMessage ?: "Could not submit admin request."
+                }
+                _adminRequestSubmitFeedback.value = false to msg
+            }
+        }
+    }
+
+    fun clearSupportFeedback() {
+        _supportSubmitFeedback.value = null
+    }
+
+    fun clearAdminRequestFeedback() {
+        _adminRequestSubmitFeedback.value = null
+    }
+
+    // endregion
+
     override fun onCleared() {
         activeScrapeJob?.cancel()
         super.onCleared()
     }
-
-    // endregion
 
     companion object {
         private const val TAG = "EmailScoutierVM"

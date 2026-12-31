@@ -104,7 +104,14 @@ class CampaignExecutionWorker(
             }
 
             val settings = repository.getUserSettingsOnce(userId)
-            val contacts = repository.getContactsForCampaignOnce(userId, campaign.listId)
+            val historyPrefs = DashboardHistoryPrefs(applicationContext)
+            val assignedIds = historyPrefs.getAssignedContactIds(userId, campaignId)
+            val rawContacts = repository.getContactsForCampaignOnce(userId, campaign.listId)
+            val contacts = if (assignedIds.isNotEmpty()) {
+                rawContacts.filter { it.id in assignedIds }
+            } else {
+                rawContacts
+            }
             val alreadyProcessedIds = repository.getLoggedContactIdsOnce(userId, campaignId)
             val pendingContacts = contacts.filter { it.id !in alreadyProcessedIds }
 
@@ -124,14 +131,7 @@ class CampaignExecutionWorker(
 
             if (!planner.hasAnyActiveConnectedAccount()) {
                 val msg = planner.pauseReason()
-                val targetStatus = if (assignedAccount == null || assignedAccount.accountStatus == GmailAccountStatus.DISCONNECTED) {
-                    CampaignStatus.PAUSED
-                } else if (assignedAccount.accountStatus != GmailAccountStatus.CONNECTED) {
-                    CampaignStatus.PAUSED
-                } else {
-                    CampaignStatus.PAUSED
-                }
-                repository.transitionCampaignStatus(campaignId, targetStatus, lastError = msg)
+                repository.transitionCampaignStatus(campaignId, CampaignStatus.PAUSED, lastError = msg)
                 repository.createNotification(
                     if (assignedAccount?.accountStatus != GmailAccountStatus.CONNECTED) {
                         NotificationType.GMAIL_AUTH_EXPIRED
@@ -205,7 +205,6 @@ class CampaignExecutionWorker(
                     continue
                 }
 
-                val historyPrefs = DashboardHistoryPrefs(applicationContext)
                 val savedCta = historyPrefs
                     .getCampaignCta(userId, campaignId)
                     ?.takeIf { it.isNotBlank() }
